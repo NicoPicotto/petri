@@ -27,11 +27,37 @@
  * pagos), sin azar ni `Map` iterados por claves no enteras. Solo las cuatro operaciones, `floor` y `ceil`.
  */
 
-import { agentOf, applyPayments, contractIds, contractOf, paymentRecords, type ContractId, type FlowCategory, type IntegerPayment, type Ledger, type PaymentKind } from './ledger';
+import { agentOf, applyPaymentArrays, contractIds, contractOf, emitPaymentRecords, PaymentLegBuffer, type ContractId, type FlowCategory, type Ledger, type PaymentKind } from './ledger';
 import type { Micro } from './money';
 
 /** 2⁵² (literal: el motor no usa `**`; principio 4). Cota de los totales de `paySplit` (garantía en reglas-caiani.md, sec. 1). */
 const TWO_POW_52 = 4_503_599_627_370_496;
+
+/**
+ * Partes del reparto de `PaymentBatch.paySplit` (regla vigente, aprobada por Nico el 2026-11-17; reglas-caiani.md, sec. 1):
+ * W = Σ pesos (en el orden de la lista); para i antes del **último peso > 0** (`last`), xᵢ = (total × wᵢ) / W, y S es su
+ * suma en `double` en ese orden, desde 0; los pesos 0 después de `last` reciben 0. La parte de `last` queda en 0: la pone
+ * quien llama (`paySplit`: total − S, después de verificar S ≤ total). Sin validaciones: `paySplit` valida antes (pesos
+ * finitos ≥ 0, W > 0). La usa también el control de las anotaciones (reference/tools/input-error-check.test.ts) para el
+ * estado B, donde el total no es entero (pedido de Nico, 2026-11-19: importar la regla en vez de copiarla).
+ */
+export function splitShares(total: number, weights: readonly number[]): { x: number[]; last: number; S: number } {
+  const n = weights.length;
+  let W = 0;
+  for (const w of weights) W += w;
+  // "El último" es el último con peso > 0 (aprobado por Nico, 2026-11-17): un peso 0 recibe 0, como en JMAB (total × 0 / W),
+  // también al final de la lista (un préstamo de saldo 0 en la quiebra del evento 20; semilla 1, tick 134).
+  let last = n - 1;
+  while (last > 0 && weights[last] === 0) last--;
+  const x: number[] = new Array<number>(n).fill(0);
+  let S = 0;
+  for (let i = 0; i < last; i++) {
+    const xi = (total * weights[i]!) / W;
+    x[i] = xi;
+    S += xi;
+  }
+  return { x, last, S };
+}
 
 export interface PendingPayment {
   from: ContractId;
@@ -62,9 +88,23 @@ export interface SettleReport {
 
 /** Lote de pagos pendientes de un evento. Se crea al empezar el evento y se cierra con `settle`. */
 export class PaymentBatch {
-  readonly pending: PendingPayment[] = [];
-  /** Variación pendiente de cada contrato tocado (en µ, `double`), incluidas las reservas de liquidación. */
-  private readonly net = new Map<ContractId, number>();
+  // Pagos pendientes en arreglos paralelos (O2 de P5, aprobada por Nico el 2026-11-19: sin un objeto por pago). `pending`
+  // los arma como objetos para quien los pida (los controles de reference/tools).
+  private readonly pFrom: ContractId[] = [];
+  private readonly pTo: ContractId[] = [];
+  private readonly pAmount: number[] = [];
+  private readonly pCategory: FlowCategory[] = [];
+  private readonly pKind: PaymentKind[] = [];
+  /**
+   * Variación pendiente de cada contrato tocado (en µ, `double`), incluidas las reservas de liquidación: `netSlot` da su
+   * posición en `netValue` (O2 de P5; antes un `Map` de contrato a valor). Cada valor empieza en 0 y suma las patas en el
+   * orden de los pagos, como antes `(get ?? 0) + d`. Nada lo recorre: solo se lee por contrato (`pendingOf`, `balance`).
+   */
+  private readonly netSlot = new Map<ContractId, number>();
+  private netValue = new Float64Array(256);
+  private netSlots = 0;
+  /** Búfer de las patas de un pago (`emitPaymentRecords`), reutilizado en cada `add`. */
+  private readonly legBuffer = new PaymentLegBuffer();
   /**
    * Lo pagado hasta ahora por cada cuenta, sumado en `double` en el orden de los pagos: es exactamente la suma que hace
    * `controlledRound` para el grupo de la cuenta que paga (empieza en 0 y suma cada monto en ese orden). La usa
@@ -124,11 +164,42 @@ export class PaymentBatch {
     if (!Number.isFinite(amount) || amount < 0) throw new Error(`PaymentBatch.pay: monto inválido ${amount}`);
     if (amount === 0) return -1;
     this.paidBy.set(from, (this.paidBy.get(from) ?? 0) + amount);
-    for (const r of paymentRecords(this.ledger, kind, from, to, amount, category)) {
-      for (const [id, d] of r.legs) this.net.set(id, (this.net.get(id) ?? 0) + d);
+    // Las mismas patas que `paymentRecords`, en el mismo orden (`emitPaymentRecords` es su única implementación), sumadas
+    // a lo pendiente de cada contrato en ese orden.
+    const buf = this.legBuffer;
+    buf.reset();
+    emitPaymentRecords(this.ledger, kind, from, to, amount, category, buf);
+    for (let k = 0; k < buf.legs; k++) {
+      const slot = this.slotOf(buf.ids[k]!);
+      this.netValue[slot] = this.netValue[slot]! + buf.deltas[k]!;
     }
-    this.pending.push({ from, to, amount, category, kind });
-    return this.pending.length - 1;
+    this.pFrom.push(from);
+    this.pTo.push(to);
+    this.pAmount.push(amount);
+    this.pCategory.push(category);
+    this.pKind.push(kind);
+    return this.pAmount.length - 1;
+  }
+
+  /** Posición de lo pendiente del contrato en `netValue`; la crea en 0 la primera vez. */
+  private slotOf(contract: ContractId): number {
+    let slot = this.netSlot.get(contract);
+    if (slot === undefined) {
+      slot = this.netSlots++;
+      if (slot === this.netValue.length) {
+        const grown = new Float64Array(2 * this.netValue.length);
+        grown.set(this.netValue);
+        this.netValue = grown;
+      }
+      this.netValue[slot] = 0;
+      this.netSlot.set(contract, slot);
+    }
+    return slot;
+  }
+
+  /** Pagos pendientes del lote, en orden, como objetos (para los controles; el lote los guarda en arreglos paralelos). */
+  get pending(): PendingPayment[] {
+    return this.pAmount.map((amount, i) => ({ from: this.pFrom[i]!, to: this.pTo[i]!, amount, category: this.pCategory[i]!, kind: this.pKind[i]! }));
   }
 
   /**
@@ -155,17 +226,7 @@ export class PaymentBatch {
       W += w;
     }
     if (!(W > 0)) throw new Error('PaymentBatch.paySplit: pesos en 0');
-    // "El último" es el último con peso > 0 (aprobado por Nico, 2026-11-17): un peso 0 recibe 0, como en JMAB (total × 0 / W),
-    // también al final de la lista (un préstamo de saldo 0 en la quiebra del evento 20; semilla 1, tick 134).
-    let last = n - 1;
-    while (weights[last] === 0) last--;
-    const x: number[] = new Array<number>(n).fill(0);
-    let S = 0;
-    for (let i = 0; i < last; i++) {
-      const xi = (total * weights[i]!) / W;
-      x[i] = xi;
-      S += xi;
-    }
+    const { x, last, S } = splitShares(total, weights);
     if (!(S <= total)) throw new Error(`PaymentBatch.paySplit: las primeras partes suman ${S} > ${total}`);
     x[last] = total - S;
     x.forEach((xi, i) => payOne(i, xi));
@@ -173,35 +234,54 @@ export class PaymentBatch {
     return x;
   }
 
+  /**
+   * Lo pendiente del contrato en el lote (µ, `double`; 0 si no se tocó): `balance(c)` = saldo del ledger + esto, con la
+   * misma suma. Para quien ya tiene el saldo del ledger a mano (evento 25, O1 de P5).
+   */
+  pendingOf(contract: ContractId): number {
+    const slot = this.netSlot.get(contract);
+    return slot === undefined ? 0 : this.netValue[slot]!;
+  }
+
   /** Saldo del contrato en µ (`double`): el del ledger más los pagos pendientes del lote. */
   balance(contract: ContractId): number {
-    return contractOf(this.ledger, contract).amount + (this.net.get(contract) ?? 0);
+    return contractOf(this.ledger, contract).amount + this.pendingOf(contract);
   }
 
   /** Redondeo controlado de los pendientes y registro en el ledger (atómico). Cierra el lote. */
   settle(): SettleReport {
     if (this.settled) throw new Error('PaymentBatch: el lote ya se cerró');
     this.settled = true;
-    const n = this.pending.length;
+    // O3 de P5 (aprobada por Nico, 2026-11-19): lee los arreglos paralelos del lote, sin armar objetos por pago. Los
+    // arreglos que recibe `controlledRound` y el orden de los pagos son los mismos que antes.
+    const n = this.pAmount.length;
     if (n === 0) {
       this.rounded = [];
       return { payments: 0, relaxed: false, maxPaymentDiff: 0, maxGroupDiff: 0, edges: new Map() };
     }
     const L = this.ledger;
-    const x = this.pending.map((p) => p.amount);
-    const fromAcc = this.pending.map((p) => p.from);
+    const kinds = this.pKind;
+    const x = this.pAmount;
+    const fromAcc = this.pFrom;
     // Grupo de la "cuenta que cobra": la cuenta, o el préstamo para el capital (`repay`, `bailout`: la suma de lo
     // que baja cada préstamo queda a < 1 µ); el interés y el sobrepago de un préstamo son un grupo aparte (clave
     // −(id + 1); nunca van juntos: el sobrepago es de una empresa que quebró y no paga intereses), así el techo
     // del préstamo (abajo) no los incluye.
-    const toAcc = this.pending.map((p) => (p.kind === 'interest' || p.kind === 'bailoutExcess' ? -(p.to + 1) : p.to));
+    const toAcc = new Array<number>(n);
+    for (let i = 0; i < n; i++) toAcc[i] = kinds[i] === 'interest' || kinds[i] === 'bailoutExcess' ? -(this.pTo[i]! + 1) : this.pTo[i]!;
     // Banco que paga: el emisor de la cuenta que paga, o el prestamista en la devolución de un aporte (el préstamo
     // "paga": las reservas salen del prestamista).
-    const fromBank = this.pending.map((p) => (p.kind === 'bailoutRefund' ? contractOf(L, p.from).holder : contractOf(L, p.from).issuer));
+    const fromBank = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      const c = contractOf(L, this.pFrom[i]!);
+      fromBank[i] = kinds[i] === 'bailoutRefund' ? c.holder : c.issuer;
+    }
     // Banco que cobra: el emisor de la cuenta que cobra, o el prestamista (el que recibe las reservas).
-    const toBank = this.pending.map((p) =>
-      p.kind === 'account' || p.kind === 'bailoutRefund' ? contractOf(L, p.to).issuer : contractOf(L, p.to).holder,
-    );
+    const toBank = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      const c = contractOf(L, this.pTo[i]!);
+      toBank[i] = kinds[i] === 'account' || kinds[i] === 'bailoutRefund' ? c.issuer : c.holder;
+    }
     // Techo de lo que paga en neto (pagado − cobrado) cada cuenta que no es de reservas (las reservas pueden
     // quedar negativas): su saldo al empezar el lote. Para una cuenta que solo paga es el techo de lo pagado.
     // Un préstamo que "paga" (la devolución de un aporte) sube: no tiene techo de ese lado.
@@ -212,26 +292,20 @@ export class PaymentBatch {
     // Techo de los préstamos que bajan: su saldo (un préstamo no puede quedar negativo). Si además sube en el lote
     // (devolución de un aporte), el techo es de lo que baja en neto (`controlledRound`).
     const loanGroups = new Set<number>();
-    this.pending.forEach((p) => {
-      if (p.kind === 'repay' || p.kind === 'bailout') loanGroups.add(p.to);
-    });
+    for (let i = 0; i < n; i++) if (kinds[i] === 'repay' || kinds[i] === 'bailout') loanGroups.add(this.pTo[i]!);
     const receiverCap = (acc: number): number | undefined => (loanGroups.has(acc) ? contractOf(L, acc).amount : undefined);
     const r = controlledRound(x, { fromBank, fromAcc, toAcc, toBank }, payerCap, receiverCap);
-    const payments: IntegerPayment[] = this.pending.map((p, i) => ({
-      from: p.from,
-      to: p.to,
-      amount: r.m[i] as Micro,
-      category: p.category,
-      kind: p.kind,
-    }));
-    applyPayments(L, payments);
+    applyPaymentArrays(L, { from: this.pFrom, to: this.pTo, amount: r.m, category: this.pCategory, kind: kinds });
     this.rounded = r.m;
     // Bordes redondeados por contrato (cota del lote por mecanismo). Las claves negativas de `toAcc` (interés y
     // sobrepago de un préstamo) no mueven el préstamo: no cuentan para él. La liquidación con efectivo (no pasa en el
     // base) no se cuenta: el contrato de liquidación es el de reservas.
     const edges = new Map<ContractId, number>();
     const bump = (c: ContractId) => edges.set(c, (edges.get(c) ?? 0) + 1);
-    for (const a of new Set<number>([...fromAcc, ...toAcc.filter((k) => k >= 0)])) bump(a);
+    // Cada cuenta una vez, en el orden de primera aparición en fromAcc y después en toAcc (como el `Set` de antes).
+    const accounts = new Set<number>(fromAcc);
+    for (const k of toAcc) if (k >= 0) accounts.add(k);
+    for (const a of accounts) bump(a);
     const settlement = (bank: number) => (agentOf(L, bank).sector === 'bank' ? contractIds(L, bank, 'assets', 'reserves')[0] : undefined);
     for (const b of new Set(fromBank)) {
       const c = settlement(b);
@@ -372,7 +446,11 @@ export function controlledRound(
     const oQA = oPA + PA.key.length;
     const oQB = oQA + QA.key.length;
     const nodes = oQB + QB.key.length;
-    const net = new LowerBoundNetwork(nodes);
+    // Aristas que se agregan abajo (más una por nodo con exceso en `feasible`): para preasignar la red (O4 de P5).
+    let mixedCount = 0;
+    for (const j of mixedQA) if (j >= 0) mixedCount++;
+    const maxEdges = tPB.length + tPA.length + n + mixedCount + (sQA.length - mixedCount) + tQB.length + 1 + nodes;
+    const net = new LowerBoundNetwork(nodes, maxEdges);
     tPB.forEach((s, k) => net.edge(0, oPB + k, lo(s), hi(s)));
     tPA.forEach((s, k) => {
       const c = cap(PA.key[k] as number);
@@ -448,36 +526,47 @@ const INF = 4_503_599_627_370_496;
  * y corre un flujo máximo desde una superfuente a un supersumidero (Dinic). Determinista.
  */
 class LowerBoundNetwork {
-  private readonly head: number[];
-  private readonly to: number[] = [];
-  private readonly cap: number[] = [];
-  private readonly next: number[] = [];
-  private readonly lower: number[] = [];
-  private readonly excess: number[];
+  // Arreglos tipados preasignados (O4 de P5, aprobada por Nico el 2026-11-19); antes, arreglos de JS que crecían con
+  // `push`. Mismos valores: índices enteros chicos (Int32) y capacidades enteras < 2⁵³ (Float64, exactas), con las mismas
+  // operaciones y en el mismo orden.
+  private readonly head: Int32Array;
+  private readonly to: Int32Array;
+  private readonly cap: Float64Array;
+  private readonly next: Int32Array;
+  private readonly lower: Float64Array;
+  private readonly excess: Float64Array;
+  private readonly tail: Int32Array;
+  private arcs = 0;
   private nodes: number;
 
-  constructor(nodes: number) {
+  constructor(nodes: number, maxEdges: number) {
     this.nodes = nodes;
-    this.head = new Array<number>(nodes + 2).fill(-1);
-    this.excess = new Array<number>(nodes).fill(0);
+    this.head = new Int32Array(nodes + 2).fill(-1);
+    this.tail = new Int32Array(nodes + 2).fill(-1);
+    this.excess = new Float64Array(nodes);
+    this.to = new Int32Array(2 * maxEdges);
+    this.cap = new Float64Array(2 * maxEdges);
+    this.next = new Int32Array(2 * maxEdges).fill(-1);
+    this.lower = new Float64Array(2 * maxEdges);
   }
 
   private addArc(u: number, v: number, c: number): number {
-    const e = this.to.length;
-    this.to.push(v, u);
-    this.cap.push(c, 0);
-    this.next.push(-1, -1);
-    this.lower.push(0, 0);
+    const e = this.arcs;
+    if (e + 2 > this.to.length) throw new Error('LowerBoundNetwork: más aristas que las previstas');
+    this.arcs = e + 2;
+    this.to[e] = v;
+    this.to[e + 1] = u;
+    this.cap[e] = c;
+    this.cap[e + 1] = 0;
     // Inserción al final de la lista de u y de v (orden de inserción, para el determinismo del recorrido).
     this.append(u, e);
     this.append(v, e + 1);
     return e;
   }
 
-  private readonly tail: number[] = [];
   private append(u: number, e: number): void {
-    const t = this.tail[u];
-    if (t === undefined || t < 0) this.head[u] = e;
+    const t = this.tail[u]!;
+    if (t < 0) this.head[u] = e;
     else this.next[t] = e;
     this.tail[u] = e;
   }
@@ -501,7 +590,7 @@ class LowerBoundNetwork {
   }
 
   private impossible = false;
-  private readonly initialCap: number[] = [];
+  private initialCap: Float64Array = new Float64Array(0);
 
   feasible(): boolean {
     if (this.impossible) return false;
@@ -516,7 +605,7 @@ class LowerBoundNetwork {
         need += ex;
       } else if (ex < 0) this.addArc(v, t, -ex);
     }
-    for (let e = 0; e < this.cap.length; e++) this.initialCap[e] = this.cap[e] as number;
+    this.initialCap = this.cap.slice(0, this.arcs);
     return this.maxFlow(s, t) === need;
   }
 
@@ -527,53 +616,58 @@ class LowerBoundNetwork {
 
   private maxFlow(s: number, t: number): number {
     const N = this.nodes;
-    const level = new Array<number>(N);
-    const it = new Array<number>(N);
+    const level = new Int32Array(N);
+    const it = new Int32Array(N);
+    const queue = new Int32Array(N);
+    const path = new Int32Array(N);
     let flow = 0;
     for (;;) {
       level.fill(-1);
       level[s] = 0;
-      const queue = [s];
-      for (let q = 0; q < queue.length; q++) {
-        const u = queue[q] as number;
-        for (let e = this.head[u] as number; e >= 0; e = this.next[e] as number) {
-          const v = this.to[e] as number;
-          if ((this.cap[e] as number) > 0 && level[v] === -1) {
-            level[v] = (level[u] as number) + 1;
-            queue.push(v);
+      // BFS: la misma cola de antes (cada nodo entra una vez), en un arreglo fijo.
+      queue[0] = s;
+      let qEnd = 1;
+      for (let q = 0; q < qEnd; q++) {
+        const u = queue[q]!;
+        for (let e = this.head[u]!; e >= 0; e = this.next[e]!) {
+          const v = this.to[e]!;
+          if (this.cap[e]! > 0 && level[v] === -1) {
+            level[v] = level[u]! + 1;
+            queue[qEnd++] = v;
           }
         }
       }
       if (level[t] === -1) return flow;
-      for (let u = 0; u < N; u++) it[u] = this.head[u] as number;
+      for (let u = 0; u < N; u++) it[u] = this.head[u]!;
       for (;;) {
-        const f = this.augment(s, t, INF, level, it);
+        const f = this.augment(s, t, INF, level, it, path);
         if (f === 0) break;
         flow += f;
       }
     }
   }
 
-  /** Camino aumentante en el grafo de niveles (DFS iterativo, con punteros de arista por nodo). */
-  private augment(s: number, t: number, limit: number, level: number[], it: number[]): number {
-    const pathEdges: number[] = [];
+  /** Camino aumentante en el grafo de niveles (DFS iterativo, con punteros de arista por nodo; la pila en `path`). */
+  private augment(s: number, t: number, limit: number, level: Int32Array, it: Int32Array, path: Int32Array): number {
+    let depth = 0;
     let u = s;
     for (;;) {
       if (u === t) {
         let f = limit;
-        for (const e of pathEdges) f = Math.min(f, this.cap[e] as number);
-        for (const e of pathEdges) {
-          this.cap[e] = (this.cap[e] as number) - f;
-          this.cap[e ^ 1] = (this.cap[e ^ 1] as number) + f;
+        for (let k = 0; k < depth; k++) f = Math.min(f, this.cap[path[k]!]!);
+        for (let k = 0; k < depth; k++) {
+          const e = path[k]!;
+          this.cap[e] = this.cap[e]! - f;
+          this.cap[e ^ 1] = this.cap[e ^ 1]! + f;
         }
         return f;
       }
       let advanced = false;
-      for (; (it[u] as number) >= 0; it[u] = this.next[it[u] as number] as number) {
-        const e = it[u] as number;
-        const v = this.to[e] as number;
-        if ((this.cap[e] as number) > 0 && level[v] === (level[u] as number) + 1) {
-          pathEdges.push(e);
+      for (; it[u]! >= 0; it[u] = this.next[it[u]!]!) {
+        const e = it[u]!;
+        const v = this.to[e]!;
+        if (this.cap[e]! > 0 && level[v] === level[u]! + 1) {
+          path[depth++] = e;
           u = v;
           advanced = true;
           break;
@@ -582,10 +676,10 @@ class LowerBoundNetwork {
       if (advanced) continue;
       // Callejón sin salida: se poda el nodo y se retrocede.
       level[u] = -1;
-      const back = pathEdges.pop();
-      if (back === undefined) return 0;
-      u = this.to[back ^ 1] as number;
-      it[u] = this.next[it[u] as number] as number;
+      if (depth === 0) return 0;
+      const back = path[--depth]!;
+      u = this.to[back ^ 1]!;
+      it[u] = this.next[it[u]!]!;
     }
   }
 }

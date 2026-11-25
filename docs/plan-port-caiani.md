@@ -113,8 +113,61 @@ Hay tres versiones distintas, y no son iguales:
     - **Decisión (Nico, 2026-11-12): 100 réplicas del `.jar` y 100 del port.** La tabla de arriba ya es la de las 100 del `.jar` (2026-11-13).
     - Prueba empírica con las 100 (`v4_compare.py --split`, 50 contra 50): **0 fallas de 43**; el tamaño más grande fue 0,34 desvíos (ccf+1 de la inversión). Con 100 contra 100 el margen es mayor todavía.
 - **Resultado de V4 (2026-11-19): cumplido** (Nico). 100 réplicas del port (94 de las semillas 1–100 y los reemplazos 101–106 de las 6 que alcanzan una rama del base que no se porta; reglas-caiani.md, sec. 1) contra las 100 del `.jar`: 1 falla en 43, `cycSD:netIncomeGrowth`, por tamaño (1,05; Welch p = 0,37). Se investigó como pide el criterio: es un artefacto del estadístico en una réplica (tendencia HP de la tasa cerca de 0 al borde de la ventana; el mismo mecanismo aparece en el `.jar`; sin diferencia con medidas robustas). Con las 94 originales, lo mismo. Salidas: `reference/p0/runs/v4-compare-100.txt`, `v4-compare-94.txt`; detalle en pendientes.md.
-- **V5, sensibilidades.** **No se corrió:** P4 se cerró con V4 (Nico, 2026-11-19); a preguntar al arrancar P5 (pendientes.md). Los experimentos del paper (aversión al riesgo de los bancos, depósitos precautorios, pesos de la inversión) en la misma dirección y orden de magnitud.
-- **Después:** volver a correr el criterio de la Fase 0 (emisión ⇒ inflación) y el de G = 0 sobre el port.
+- **V5, sensibilidades.** No se corrió en P4 (P4 se cerró con V4). **Decisión de Nico (2026-11-19): se corre en P5, port contra `.jar`, con el criterio fijado antes de correr.** Los experimentos del paper (sec. 5.3 y cuadro 3): aversión al riesgo de los bancos (ςc, ςk), pesos de la inversión (γ1, γ2) y depósitos precautorios (σ).
+
+  **Criterio de V5 (fijado con Nico el 2026-11-20, antes de cualquier corrida de V5).** Tamaño elegido por Nico el 2026-11-20 (opción b); el resto, aprobado el 2026-11-19.
+  - **Escenarios (10):** los extremos de cada barrido, un parámetro por vez; el resto, como el base (`Model/modelFile.xml` del lanzador del paper).
+
+    | Escenario | Parámetro (bean y línea de `modelFile.xml`) | Base | Valores |
+    |---|---|---|---|
+    | ςc | `bankPrototype.riskAversionC` (2286) | 3,922445 | 1 y 8 (`sensitivity.prop`, 1:1:8; el cuadro 3 dice 1:1:10: manda el código, [caiani-referencia.md](caiani-referencia.md)) |
+    | ςk | `bankPrototype.riskAversionK` (2287) | 21,513347 | 5 y 40 |
+    | γ1 | `consumptionInvestmentStrategy.cashFlowRateWeight` (2128) | 0,01 | 0 y 0,04 |
+    | γ2 | `consumptionInvestmentStrategy.capacityWeight` (2127) | 0,02 | 0 y 0,04 |
+    | σ (escenarios `sc05`, `sc15`) | `consumptionFirmPrototype.shareOfExpIncomeAsDeposit` (2013), **solo las empresas de consumo** (enmienda 2) | 1 | 0,5 y 1,5 |
+
+    σ no cambia los stocks de partida en JMAB: el inicializador no lo lee (caiani-referencia.md).
+    En el port, cada escenario cambia el parámetro de `RuleParams` que corresponde a esa línea del XML (`v5_scenario.py --port`: `riskAversionC`, `riskAversionK`, `investmentCashFlowWeight`, `investmentCapacityWeight`, `shareOfExpIncomeAsDepositConsumption`); lo verifica `reference/tools/v5-port-scenario.test.ts`.
+  - **Réplicas:** **50 por lado y por escenario**, de 400 trimestres. `.jar`: el lanzador del paper sin semilla fija, como en V4. Port: semillas 1, 2, … en cada escenario.
+  - **Estadísticos:** por réplica, los 9 promedios de la tendencia de V4 (filtro HP λ = 1600, últimos 100 trimestres, `analyze_baseline.py`); por escenario, la fracción de colapsos.
+  - **Colapsos** (desempleo > 0,8, como `BaselineAnalysis.R` y `SensitivityExperimentAnalysis.R`): se descartan en los dos lados, sin reemplazo; su fracción se compara con la prueba exacta de **Fisher**. **Modificado por la enmienda 3** (abajo): se descartan también las réplicas con el evento numérico, y Fisher compara la frecuencia del evento.
+  - **Pruebas:** **Welch** por escenario y estadístico (90) y Fisher por escenario (10); **Holm al 1%** sobre las 100 (101 con la enmienda 3, abajo).
+  - **Tamaño:** |media del port − media del `.jar`| < **0,7 desvíos entre réplicas del `.jar` en el escenario**.
+  - **Un estadístico pasa** si Holm no rechaza **y** se cumple el tamaño (los colapsos, solo Holm).
+  - **Resultado,** como en V4:
+    - 0 fallas: V5 cumplido;
+    - 1 falla aislada: se investiga antes de concluir que hay un error;
+    - 2 o más: hay una discrepancia, que se localiza con V3.
+  - **Cortes del port:** la rama del base que no se porta (depósito de hogar negativo al cerrar el evento 20 o 21; reglas-caiani.md, sec. 1) se reemplaza con la semilla siguiente del escenario (51, 52, …), como en V4; con más de 3 reemplazos en un escenario, se para y se consulta. Cualquier otro error: se para.
+  - **Lo que se sabe de antemano** (`reference/p0/runs/v5-size-calc.txt`):
+    - falla por azar ~0,1% por estadístico y ~9% en las 90;
+    - detecta con 80% de probabilidad una diferencia real de 0,87 desvíos.
+    - El `.jar` contra sí mismo solo informa la tasa de falsas fallas; no se usa para ajustar el umbral (Nico).
+  - **Orden:** primero las 25 primeras réplicas del `.jar` por escenario, de noche y sin nada en paralelo (Nico, 2026-11-20); después las otras 25; el port, después del `.jar` y nunca en paralelo con él.
+  - **Enmienda 1 (Nico, 2026-11-21; reemplazada por la enmienda 3 el 2026-11-24):** trimestre de colapso (desempleo > 0,8) en γ1 = 0, con Welch y tamaño < 0,7 desvíos; Holm sobre 101. Antes de correr el port en γ1 = 0, vigilancia con el oráculo en 3 semillas (hecha: `reference/p0/runs/oracle/v5-g1w`).
+  - **Enmienda 3 (Nico, 2026-11-24): eventos numéricos. Reemplaza la enmienda 1.**
+    - **Motivo:** los "colapsos" del `.jar` (desempleo > 0,8) son fallas numéricas. En las 50 réplicas de γ1 = 0 y en los 7 colapsos de los otros escenarios, los reportes agregados se vuelven no finitos antes de que el desempleo pase de 0,8 (`reference/p0/runs/v5-jar/resumen/colapsos-nan.txt`; vigilancia del oráculo en γ1 = 0, `oracle/v5-g1w`). Mecanismo identificado: el rescate de un banco (evento 28, `BankBankruptcyBailoutCAR`) toma el ratio de capital ±∞ de otro banco sin préstamos y da un objetivo ±∞ y depósitos ±∞. El port no lo reproduce: por la adaptación del 2026-11-18 promedia solo los ratios finitos. El criterio anterior descartaba solo del lado del `.jar`.
+    - **Evento:** el rescate de un banco cuando algún otro banco tiene ratio no finito.
+      - Port: `bailoutNonFiniteRatios` > 0. Trimestre del evento: el primero en que el contador deja de ser 0 (`port-v4.test.ts` lo anota en `run.log`: "primer rescate con ratios no finitos en el tick T").
+      - `.jar`: el primer trimestre con algún reporte agregado no finito (`reference/tools/jar-collapse-nan.py`, conjunto AGG).
+      - **Limitación:** 4 réplicas del `.jar` (γ1 = 0,04 réplicas 11 y 35, γ2 = 0,04 réplica 25, σ = 0,5 réplica 45) tienen agregados no finitos sin un banco con ratio infinito antes. Su origen no se identificó con los reportes del `.jar`. Cuentan como evento.
+    - **Descarte:** las réplicas con el evento se descartan de las medias en los dos lados, la corrida entera.
+    - **Colapso sin falla numérica** (desempleo > 0,8 sin el evento): se descarta de las medias en los dos lados, como antes, y se informa aparte.
+    - **Fisher** compara, por escenario, la frecuencia del evento (réplicas con evento sobre réplicas), no la del desempleo > 0,8.
+    - **γ1 = 0:** Welch, y tamaño < 0,7 desvíos del `.jar`, sobre el trimestre del evento.
+      - Port: el trimestre del primer rescate con ratios no finitos.
+      - `.jar`: el trimestre del primer agregado no finito, menos el desfasaje medido con el oráculo: **0 trimestres, constante** (γ1 = 0, semillas 1–3: rescate y primer agregado no finito en los ticks 230, 238 y 247; confirmado en la vigilancia de ςk = 40, semilla 34: los dos en el 309).
+      - Las réplicas sin evento en 400 trimestres entran solo en Fisher.
+    - **Familia:** Holm al 1% sobre 101 pruebas (90 Welch, 10 Fisher y la de γ1 = 0).
+    - **Se decidió sin ninguna comparación port contra `.jar`:** no se calcularon medias, desvíos ni pruebas del port en V5. Del port se vio solo el estado de las corridas y el conteo de réplicas con `bailoutNonFiniteRatios` > 0 (ςk = 5: 1; ςk = 40: 1; el resto: 0).
+  - **Enmienda 2 (Nico, 2026-11-21): σ solo de las empresas de consumo.**
+    - **Motivo:** el barrido publicado de σ cambia solo `consumptionFirmPrototype.shareOfExpIncomeAsDeposit` (carpeta *Consumption Firms Precautionary Deposits Sensitivity*; caiani-referencia.md). `sensitivity.prop` lo tiene en dos líneas separadas (13 y 15), y JABM combina las líneas activas en grilla.
+    - **Cambio:** los escenarios de σ pasan a ser `sc05` y `sc15` (solo la línea 2013 del XML; en el port, `shareOfExpIncomeAsDepositConsumption`).
+    - **Las 50 réplicas de la primera tanda con σ en las 120 empresas** (`reference/p0/runs/v5-jar/s05`, `s15`, escenarios de `LEGACY` en `v5_scenario.py`) **se conservan, marcadas como fuera del criterio** (`FUERA-DE-CRITERIO.txt` en cada carpeta). Se rehacen las réplicas 1–25 de `sc05` y `sc15`.
+    - Decidida sin datos del port.
+  - **ςc queda en 1 y 8** (Nico, 2026-11-21), aunque el barrido publicado llegó a 10 (caiani-referencia.md): el criterio ya estaba fijado y corrieron 25 réplicas.
+  - **Equivalencia del lanzador con enlaces (Nico, 2026-11-21).** Desde la segunda tanda, cada réplica del `.jar` usa enlaces a `benchmarkModel.jar` y `sensitivity_lib/` de `paper-launcher/` en vez de copias. Una prueba byte a byte no es posible: el `.jar` no se reproduce ni contra sí mismo (dos copias con la misma semilla fija, 5 trimestres: 28 de 36 archivos distintos; `Collections.shuffle` y `Math.random` sin semilla). **Criterio de equivalencia:** la JVM carga **las mismas clases desde los mismos archivos** (`-verbose:class`: 2.284 clases, iguales con copia y con enlace) y los archivos tienen el **mismo SHA-256**. Prueba en `reference/p0/runs/v5-link-test2/` (`copyA.classes`, `link.classes`).
+- **Después (P5, en este orden):** el criterio de la Fase 0 (emisión ⇒ inflación) y el de G = 0 sobre el port.
 
 ## 5. Unidad de tiempo
 
@@ -141,8 +194,8 @@ Hay tres versiones distintas, y no son iguales:
 2. **P1, infraestructura:** ledger de contratos con varios bancos, escala monetaria, normal determinista, invariante de flujos, módulo nuevo. **Hecho (2026-11-13):** `packages/engine/src/caiani/`; diseño y registro en [ledger-contratos.md](ledger-contratos.md).
 3. **P2, inicialización** (V1). **Hecho (2026-11-13):** `caiani/init.ts`, con V1 verificado contra el volcado del oráculo; registro en [inicializacion.md](inicializacion.md).
 4. **P3, reglas en el orden del tick de JMAB** (en curso desde el 2026-11-13; método de V3 por evento y registro en [reglas-caiani.md](reglas-caiani.md)): expectativas → precios → inversión → crédito y depósitos → trabajo → producción → consumo → pagos (salarios, intereses, impuestos, dividendos) → quiebras → bonos y reservas. Cada una con V2 y V3.
-5. **P4, reproducción** (V4, V5). **Cerrado el 2026-11-19 (Nico)** con V4 cumplido; V5 no se corrió (pendientes.md, P5).
-6. **P5 (próximo):** criterio de la Fase 0 y G = 0 sobre el port; costo por tick en el navegador con 8.000 hogares, primero el evento 25 sin cambiar un bit. Arranque y orden en pendientes.md ("P5").
+5. **P4, reproducción** (V4). **Cerrado el 2026-11-19 (Nico)** con V4 cumplido; V5 pasó a P5.
+6. **P5 (en curso desde el 2026-11-19). Orden de Nico (2026-11-19):** (1) rendimiento, primero el evento 25 sin cambiar un bit (abarata V5 y lo que sigue); (2) V5, port contra `.jar`; (3) criterio de la Fase 0 sobre el port (antes, definir "más emisión" en Caiani); (4) G = 0 sobre el port (antes, definir G, desde cuándo y qué es "sin colapso"). Detalle en pendientes.md ("P5").
 7. **P6:** conectar la app (ticks trimestrales) y archivar las reglas viejas.
 
 Después: extensiones (período mensual, particularidades argentinas, perillas).
@@ -163,8 +216,8 @@ Después: extensiones (período mensual, particularidades argentinas, perillas).
 - El motor, y la app que lo empaqueta y lo entrega al navegador (eso es "distribuir"), tienen que licenciarse bajo **GPL-3.0-or-later** (o una compatible, como AGPL-3.0).
 - Hay que publicar el código fuente (ya es el plan: open source), conservar el aviso de copyright de Caiani y Godin en los archivos portados, marcar que fueron modificados y no agregar restricciones.
 - Las dependencias actuales (React, uPlot, Vite, PixiJS: MIT) son compatibles con GPL.
-- `reference/` no se sube a git, así que no se redistribuye el código ni el `.jar` de ellos.
+- `reference/` no se sube a git, así que no se redistribuye el código ni el `.jar` de ellos. **Decisión de Nico (2026-11-19):** el `.jar`, el paper y las corridas quedan fuera de git hasta tener la respuesta de los autores por la licencia; al repo de Petri van solo `reference/tools` (herramientas propias, sin los `.jar` de terceros) y `reference/README.md`.
 
 **Si los autores confirman MIT:** alcanza con incluir su aviso de copyright y el texto de la MIT; Petri podría elegir cualquier licencia.
 
-**Recomendación (a decidir por Nico):** licenciar Petri bajo **GPL-3.0-or-later** antes de escribir la primera línea del port. Cumple con las dos lecturas (el código MIT se puede incluir en un proyecto GPL) y encaja con un proyecto open source sin fines de lucro. Opcional: escribirles a Caiani y Godin para aclarar la licencia. Esto no es asesoramiento legal.
+**Recomendación (a decidir por Nico):** licenciar Petri bajo **GPL-3.0-or-later** antes de escribir la primera línea del port. Cumple con las dos lecturas (el código MIT se puede incluir en un proyecto GPL) y encaja con un proyecto open source sin fines de lucro. Opcional: escribirles a Caiani y Godin para aclarar la licencia (**hecho: Nico les mandó el mail, 2026-11-19**). Esto no es asesoramiento legal.

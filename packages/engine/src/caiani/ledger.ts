@@ -313,7 +313,25 @@ function commitLegs(
   payee: AgentId,
   amount: Micro,
 ): void {
-  for (const [id, d] of merged) {
+  commitMerged(ledger, merged.map((l) => l[0]), merged.map((l) => l[1]), category, payer, payee, amount);
+}
+
+/**
+ * Aplica patas ya fusionadas y validadas (contratos y variaciones en arreglos paralelos) y registra el flujo con esos
+ * mismos arreglos. Única implementación (la usan `commitLegs` y `applyPaymentArrays`; O3 de P5).
+ */
+function commitMerged(
+  ledger: Ledger,
+  contracts: ContractId[],
+  deltas: Micro[],
+  category: FlowCategory,
+  payer: AgentId,
+  payee: AgentId,
+  amount: Micro,
+): void {
+  for (let k = 0; k < contracts.length; k++) {
+    const id = contracts[k]!;
+    const d = deltas[k]!;
     if (d === 0) continue;
     const c = contractOf(ledger, id);
     const before = c.amount;
@@ -325,7 +343,7 @@ function commitLegs(
     const cell = movementIndex(c.kind, agentOf(ledger, c.holder).sector, agentOf(ledger, c.issuer).sector);
     ledger.movements[cell] = (ledger.movements[cell] as number) + d;
   }
-  ledger.flowLog.push({ category, payer, payee, amount, contracts: merged.map((l) => l[0]), deltas: merged.map((l) => l[1]) });
+  ledger.flowLog.push({ category, payer, payee, amount, contracts, deltas });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -427,19 +445,27 @@ function balancingAccount(ledger: Ledger, bank: AgentId, kind: 'cash' | 'reserve
  * `CentralBank.transfer`).
  */
 function settlementLegs(ledger: Ledger, from: AgentId, to: AgentId, via: 'cash' | 'reserves', amount: Micro): Leg[] {
-  if (from === to || amount === 0) return [];
   const legs: Leg[] = [];
-  for (const [agent, sign] of [
-    [from, -1],
-    [to, 1],
-  ] as const) {
-    const sector = agentOf(ledger, agent).sector;
-    if (sector === 'bank') legs.push([balancingAccount(ledger, agent, via), sign * amount]);
-    else if (sector !== 'centralBank') {
-      throw new Error(`ledger: solo bancos y el BC liquidan pagos; llegó ${sector} (${agent})`);
-    }
-  }
+  emitSettlement(ledger, from, to, via, amount, (id, d) => legs.push([id, d]));
   return legs;
+}
+
+/**
+ * Las patas de `settlementLegs`, en el mismo orden y con los mismos valores (`sign * amount`), entregadas de a una
+ * (O2 de P5, aprobada por Nico el 2026-11-19: sin crear arreglos por pago). Es la única implementación.
+ */
+function emitSettlement(ledger: Ledger, from: AgentId, to: AgentId, via: 'cash' | 'reserves', amount: number, leg: (id: ContractId, d: number) => void): void {
+  if (from === to || amount === 0) return;
+  emitSettlementSide(ledger, from, -1, via, amount, leg);
+  emitSettlementSide(ledger, to, 1, via, amount, leg);
+}
+
+function emitSettlementSide(ledger: Ledger, agent: AgentId, sign: -1 | 1, via: 'cash' | 'reserves', amount: number, leg: (id: ContractId, d: number) => void): void {
+  const sector = agentOf(ledger, agent).sector;
+  if (sector === 'bank') leg(balancingAccount(ledger, agent, via), sign * amount);
+  else if (sector !== 'centralBank') {
+    throw new Error(`ledger: solo bancos y el BC liquidan pagos; llegó ${sector} (${agent})`);
+  }
 }
 
 function assertMoney(c: Contract, role: string): void {
@@ -470,12 +496,21 @@ export function pay(ledger: Ledger, from: ContractId, to: ContractId, amount: Mi
  * para llevar los pagos pendientes de un evento (payments.ts) sin tocar el ledger.
  */
 export function paymentLegs(ledger: Ledger, from: ContractId, to: ContractId, amount: number): [ContractId, number][] {
+  const legs: [ContractId, number][] = [];
+  emitAccountLegs(ledger, from, to, amount, (id, d) => legs.push([id, d]));
+  return legs;
+}
+
+/** Las patas de `paymentLegs`, de a una y en el mismo orden (única implementación; O2 de P5). */
+function emitAccountLegs(ledger: Ledger, from: ContractId, to: ContractId, amount: number, leg: (id: ContractId, d: number) => void): void {
   const f = contractOf(ledger, from);
   const t = contractOf(ledger, to);
   assertMoney(f, 'la cuenta que paga');
   assertMoney(t, 'la cuenta que cobra');
   const via = f.kind === 'cash' || t.kind === 'cash' ? 'cash' : 'reserves';
-  return [[from, -amount], [to, amount], ...settlementLegs(ledger, f.issuer, t.issuer, via, amount)];
+  leg(from, -amount);
+  leg(to, amount);
+  emitSettlement(ledger, f.issuer, t.issuer, via, amount, leg);
 }
 
 /**
@@ -532,18 +567,90 @@ export function paymentRecords(
   amount: number,
   category: FlowCategory,
 ): PaymentRecord[] {
+  const out: PaymentRecord[] = [];
+  const buf = new PaymentLegBuffer();
+  emitPaymentRecords(ledger, kind, from, to, amount, category, buf);
+  for (let r = 0; r < buf.records; r++) {
+    const legs: [ContractId, number][] = [];
+    for (let k = buf.recStart[r]!; k < buf.recEnd(r); k++) legs.push([buf.ids[k]!, buf.deltas[k]!]);
+    out.push({ legs, category: buf.recCategory[r]!, payer: buf.recPayer[r]!, payee: buf.recPayee[r]! });
+  }
+  return out;
+}
+
+/**
+ * Registros y patas de un pago de lote, en un búfer reutilizable (O2 de P5, aprobada por Nico el 2026-11-19): lo que
+ * devuelve `paymentRecords`, sin crear objetos por pago. `reset` lo vacía; `records` registros, el r con sus patas en
+ * `ids`/`deltas` desde `recStart[r]` hasta `recEnd(r)`.
+ */
+export class PaymentLegBuffer {
+  records = 0;
+  legs = 0;
+  readonly ids: number[] = [];
+  readonly deltas: number[] = [];
+  readonly recStart: number[] = [];
+  readonly recCategory: FlowCategory[] = [];
+  readonly recPayer: number[] = [];
+  readonly recPayee: number[] = [];
+
+  reset(): void {
+    this.records = 0;
+    this.legs = 0;
+  }
+
+  recEnd(r: number): number {
+    return r + 1 < this.records ? this.recStart[r + 1]! : this.legs;
+  }
+
+  record(category: FlowCategory, payer: AgentId, payee: AgentId): void {
+    const r = this.records++;
+    this.recStart[r] = this.legs;
+    this.recCategory[r] = category;
+    this.recPayer[r] = payer;
+    this.recPayee[r] = payee;
+  }
+
+  readonly leg = (id: ContractId, d: number): void => {
+    const k = this.legs++;
+    this.ids[k] = id;
+    this.deltas[k] = d;
+  };
+}
+
+/**
+ * Única implementación de los registros de un pago de lote (ver `PaymentKind`): los mismos registros, en el mismo
+ * orden, con las mismas patas y los mismos valores que antes devolvía `paymentRecords` (O2 de P5). Las patas de cada
+ * registro se calculan enteras antes de anotarlo (los errores salen en el mismo orden que antes y el búfer no queda a
+ * medio escribir con un registro anotado y sus patas sin calcular).
+ */
+export function emitPaymentRecords(
+  ledger: Ledger,
+  kind: PaymentKind,
+  from: ContractId,
+  to: ContractId,
+  amount: number,
+  category: FlowCategory,
+  out: PaymentLegBuffer,
+): void {
   const f = contractOf(ledger, from);
   if (kind === 'account') {
-    return [{ legs: paymentLegs(ledger, from, to, amount), category, payer: f.holder, payee: contractOf(ledger, to).holder }];
+    const start = out.legs;
+    emitAccountLegs(ledger, from, to, amount, out.leg);
+    const payee = contractOf(ledger, to).holder;
+    recordAt(out, start, category, f.holder, payee);
+    return;
   }
   if (kind === 'bailoutRefund') {
     if (f.kind !== 'loan') throw new Error(`pago bailoutRefund: el contrato ${from} es ${f.kind}, no un préstamo`);
     const d = contractOf(ledger, to);
     assertMoney(d, 'la cuenta que cobra');
-    return [
-      { legs: [[from, amount]], category: 'loans', payer: f.holder, payee: f.issuer },
-      { legs: [[to, amount], ...settlementLegs(ledger, f.holder, d.issuer, 'reserves', amount)], category, payer: f.issuer, payee: d.holder },
-    ];
+    out.record('loans', f.holder, f.issuer);
+    out.leg(from, amount);
+    const start = out.legs;
+    out.leg(to, amount);
+    emitSettlement(ledger, f.holder, d.issuer, 'reserves', amount, out.leg);
+    recordAt(out, start, category, f.issuer, d.holder);
+    return;
   }
   assertMoney(f, 'la cuenta que paga');
   const loan = contractOf(ledger, to);
@@ -551,25 +658,40 @@ export function paymentRecords(
     throw new Error(`pago ${kind}: el contrato ${to} es ${loan.kind}, no un préstamo`);
   }
   const via = f.kind === 'cash' ? 'cash' : 'reserves';
-  const toLender: [ContractId, number][] = [[from, -amount], ...settlementLegs(ledger, f.issuer, loan.holder, via, amount)];
-  if (kind === 'interest') return [{ legs: toLender, category, payer: f.holder, payee: loan.holder }];
+  const start = out.legs;
+  out.leg(from, -amount);
+  emitSettlement(ledger, f.issuer, loan.holder, via, amount, out.leg);
+  if (kind === 'interest') {
+    recordAt(out, start, category, f.holder, loan.holder);
+    return;
+  }
   if (kind === 'repay') {
-    if (f.holder !== loan.issuer) throw new Error(`pago repay: la cuenta ${from} no es del deudor ${loan.issuer}`);
-    return [
-      { legs: toLender, category, payer: f.holder, payee: loan.holder },
-      { legs: [[to, -amount]], category, payer: loan.holder, payee: loan.issuer },
-    ];
+    if (f.holder !== loan.issuer) {
+      out.legs = start;
+      throw new Error(`pago repay: la cuenta ${from} no es del deudor ${loan.issuer}`);
+    }
+    recordAt(out, start, category, f.holder, loan.holder);
+    out.record(category, loan.holder, loan.issuer);
+    out.leg(to, -amount);
+    return;
   }
   if (kind === 'bailoutExcess') {
-    return [
-      { legs: toLender, category, payer: f.holder, payee: loan.issuer },
-      { legs: [], category: 'writeOff', payer: loan.issuer, payee: loan.holder },
-    ];
+    recordAt(out, start, category, f.holder, loan.issuer);
+    out.record('writeOff', loan.issuer, loan.holder);
+    return;
   }
-  return [
-    { legs: toLender, category, payer: f.holder, payee: loan.issuer },
-    { legs: [[to, -amount]], category: 'loans', payer: loan.issuer, payee: loan.holder },
-  ];
+  recordAt(out, start, category, f.holder, loan.issuer);
+  out.record('loans', loan.issuer, loan.holder);
+  out.leg(to, -amount);
+}
+
+/** Anota un registro cuyas patas ya están en el búfer desde `start`. */
+function recordAt(out: PaymentLegBuffer, start: number, category: FlowCategory, payer: AgentId, payee: AgentId): void {
+  const r = out.records++;
+  out.recStart[r] = start;
+  out.recCategory[r] = category;
+  out.recPayer[r] = payer;
+  out.recPayee[r] = payee;
 }
 
 /**
@@ -581,22 +703,75 @@ export function paymentRecords(
  * Cada pago queda en el registro de flujos con su categoría, como con `pay`.
  */
 export function applyPayments(ledger: Ledger, payments: readonly IntegerPayment[]): void {
-  const perPayment: { legs: Leg[]; category: FlowCategory; payer: AgentId; payee: AgentId }[][] = [];
-  const net = new Map<ContractId, number>();
-  for (const p of payments) {
-    assertNonNegativeMicro(p.amount, 'monto del pago');
-    const recs =
-      p.amount === 0
-        ? []
-        : paymentRecords(ledger, p.kind ?? 'account', p.from, p.to, p.amount, p.category).map((r) => ({ ...r, legs: mergeLegs(r.legs) }));
-    perPayment.push(recs);
-    // Fusión del lote entero por contrato (lineal: `mergeLegs` busca en la lista y el lote puede ser grande).
-    for (const r of recs) for (const [id, d] of r.legs) net.set(id, (net.get(id) ?? 0) + d);
-  }
-  checkLegs(ledger, [...net.entries()], 'lote de pagos');
-  payments.forEach((p, k) => {
-    for (const r of perPayment[k]!) commitLegs(ledger, r.legs, r.category, r.payer, r.payee, p.amount);
+  applyPaymentArrays(ledger, {
+    from: payments.map((p) => p.from),
+    to: payments.map((p) => p.to),
+    amount: payments.map((p) => p.amount),
+    category: payments.map((p) => p.category),
+    kind: payments.map((p) => p.kind ?? 'account'),
   });
+}
+
+/** Un lote de pagos enteros en arreglos paralelos (los de `applyPayments`, sin un objeto por pago). */
+export interface IntegerPaymentArrays {
+  from: readonly ContractId[];
+  to: readonly ContractId[];
+  amount: readonly Micro[];
+  category: readonly FlowCategory[];
+  kind: readonly PaymentKind[];
+}
+
+/**
+ * `applyPayments` sobre arreglos paralelos (O3 de P5, aprobada por Nico el 2026-11-19; es su única implementación).
+ * Primera pasada: valida cada monto y suma, por contrato y en orden de primera aparición, las patas de todos los
+ * registros (`emitPaymentRecords`; sumas de enteros, exactas); después valida los saldos finales (`checkLegs`) sin tocar
+ * nada. Segunda pasada: vuelve a emitir los registros de cada pago (solo dependen de tipos, emisores, tenedores, sectores
+ * y cuentas de liquidación, que el registro no cambia), fusiona sus patas como `mergeLegs` (primera aparición, suma) y
+ * los registra en orden, con el mismo registro de flujos que antes.
+ */
+export function applyPaymentArrays(ledger: Ledger, p: IntegerPaymentArrays): void {
+  const n = p.amount.length;
+  const buf = new PaymentLegBuffer();
+  const netIndex = new Map<ContractId, number>();
+  const netIds: ContractId[] = [];
+  const netVals: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const amount = p.amount[i]!;
+    assertNonNegativeMicro(amount, 'monto del pago');
+    if (amount === 0) continue;
+    buf.reset();
+    emitPaymentRecords(ledger, p.kind[i]!, p.from[i]!, p.to[i]!, amount, p.category[i]!, buf);
+    for (let k = 0; k < buf.legs; k++) {
+      const id = buf.ids[k]!;
+      const j = netIndex.get(id);
+      if (j === undefined) {
+        netIndex.set(id, netIds.length);
+        netIds.push(id);
+        netVals.push(0 + buf.deltas[k]!);
+      } else netVals[j] = netVals[j]! + buf.deltas[k]!;
+    }
+  }
+  checkLegs(ledger, netIds.map((id, j) => [id, netVals[j]!] as Leg), 'lote de pagos');
+  for (let i = 0; i < n; i++) {
+    const amount = p.amount[i]!;
+    if (amount === 0) continue;
+    buf.reset();
+    emitPaymentRecords(ledger, p.kind[i]!, p.from[i]!, p.to[i]!, amount, p.category[i]!, buf);
+    for (let r = 0; r < buf.records; r++) {
+      const contracts: ContractId[] = [];
+      const deltas: Micro[] = [];
+      for (let k = buf.recStart[r]!; k < buf.recEnd(r); k++) {
+        const id = buf.ids[k]!;
+        const j = contracts.indexOf(id);
+        if (j >= 0) deltas[j] = deltas[j]! + buf.deltas[k]!;
+        else {
+          contracts.push(id);
+          deltas.push(buf.deltas[k]!);
+        }
+      }
+      commitMerged(ledger, contracts, deltas, buf.recCategory[r]!, buf.recPayer[r]!, buf.recPayee[r]!, amount);
+    }
+  }
 }
 
 /**

@@ -3,5 +3,9 @@ dist/
 coverage/
 *.log
 .DS_Store
-reference/
+reference/*
+!reference/README.md
+!reference/tools/
+reference/tools/__pycache__/
+reference/tools/*.jar
 .claude

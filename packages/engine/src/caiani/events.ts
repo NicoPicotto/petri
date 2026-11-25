@@ -3001,6 +3001,13 @@ interface DividendReceivers {
   /** V3 (`derived.ts`): entradas del patrimonio de cada hogar (sus contratos, ± 1) y de todos juntos; null sin registrador. */
   own: InputTerm[][] | null;
   all: InputTerm[] | null;
+  /**
+   * O1 de P5 (aprobada por Nico, 2026-11-19): lo que `householdNetWealth` lee de cada hogar y que no cambia durante el
+   * evento (el evento no toca el ledger hasta `settle`, ni los bienes ni las listas de contratos), guardado una vez:
+   * los contratos de sus listas en el mismo orden (activos y después pasivos; `start[i]`…`start[i + 1]`, los primeros
+   * `nAssets[i]` son activos), su saldo en el ledger y la suma de sus bienes (el mismo bucle, en el mismo orden).
+   */
+  wealth: { ids: number[]; amounts: Float64Array; start: Int32Array; nAssets: Int32Array; goods: Float64Array };
 }
 
 function dividendReceivers(s: CaianiState): DividendReceivers {
@@ -3023,7 +3030,42 @@ function dividendReceivers(s: CaianiState): DividendReceivers {
     });
     all = own.flat();
   }
-  return { households, deposits, received: households.map((h) => toUnits(h.dividendsReceived)), own, all };
+  const n = households.length;
+  const ids: number[] = [];
+  const start = new Int32Array(n + 1);
+  const nAssets = new Int32Array(n);
+  const goods = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const h = households[i]!;
+    let g = 0;
+    for (const c of h.consumptionGoods) g += c.value; // como `householdNetWealth`
+    goods[i] = g;
+    start[i] = ids.length;
+    const a = agentOf(L, h.id);
+    for (const list of a.assets) for (const id of list) ids.push(id);
+    nAssets[i] = ids.length - start[i]!;
+    for (const list of a.liabilities) for (const id of list) ids.push(id);
+  }
+  start[n] = ids.length;
+  const amounts = new Float64Array(ids.length);
+  for (let k = 0; k < ids.length; k++) amounts[k] = contractOf(L, ids[k]!).amount;
+  return { households, deposits, received: households.map((h) => toUnits(h.dividendsReceived)), own, all, wealth: { ids, amounts, start, nAssets, goods } };
+}
+
+/**
+ * `householdNetWealth(s, h, (c) => batch.balance(c))` del hogar i, con lo guardado en `rc.wealth` (O1 de P5): la misma
+ * expresión en el mismo orden (nw = 0; += saldo + pendiente de cada activo; −= el de cada pasivo; nw / 10⁶ + bienes), así que
+ * da el mismo `double`, bit a bit. `balance(c)` es `saldo + pendiente` (`PaymentBatch.pendingOf`).
+ */
+function dividendHouseholdWealth(rc: DividendReceivers, batch: PaymentBatch, i: number): number {
+  const w = rc.wealth;
+  const a = w.start[i]!;
+  const b = w.start[i + 1]!;
+  const mid = a + w.nAssets[i]!;
+  let nw = 0;
+  for (let k = a; k < mid; k++) nw += w.amounts[k]! + batch.pendingOf(w.ids[k]!);
+  for (let k = mid; k < b; k++) nw -= w.amounts[k]! + batch.pendingOf(w.ids[k]!);
+  return nw / MICRO_PER_UNIT + w.goods[i]!;
 }
 
 /**
@@ -3040,7 +3082,7 @@ function payDividendsTo(s: CaianiState, rc: DividendReceivers, batch: PaymentBat
   const nw = new Float64Array(n);
   let total = 0;
   for (let i = 0; i < n; i++) {
-    nw[i] = householdNetWealth(s, rc.households[i]!, (c) => batch.balance(c));
+    nw[i] = dividendHouseholdWealth(rc, batch, i); // = householdNetWealth(s, h, (c) => batch.balance(c)), bit a bit (O1)
     total += nw[i]!;
   }
   for (let i = 0; i < n; i++) {
