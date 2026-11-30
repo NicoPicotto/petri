@@ -67,7 +67,8 @@ Pedido de Nico (2026-11-16), paso 1 del plan de d1 (reglas-caiani.md, sec. 40, "
 | 19 | `… capital: depósito agotado` | 1888 | `AtOnceMechanism.java:107` | amount | — | |
 | 20, 21 | `FirmBankruptcyFireSales.bankrupt liquidez ≥ deuda` | 1999 | `modellone/strategies/FirmBankruptcyFireSales.java:119` | amount | — | Repetida por préstamo en JMAB (D2) |
 | 20, 21 | `… valor del capital > pérdida` | 2037 | `FirmBankruptcyFireSales.java:145` | fromAmounts | — | |
-| 20, 21 | `… aporte negativo` | 2100 | `FirmBankruptcyFireSales.java:166` (signo de `amountToPay`) | fromAmounts | — | Sin rama en JMAB (E): el port separa en dos ramas lo que en JMAB es un signo. Agente: el hogar |
+| 20, 21 | `… aporte negativo` | 2100 | `FirmBankruptcyFireSales.java:166` (signo de `amountToPay`) | fromAmounts | — | Sin rama en JMAB (E): el port separa en dos ramas lo que en JMAB es un signo. Agente: el hogar. Operando con el patrimonio del hogar desde el 2026-11-25 (H.4) |
+| 18, 20, 21, 24, … | `PaymentBatch.settle neto del hogar > saldo` | payments.ts | — (JMAB no tiene lote: su rama es el signo del depósito al cerrar el evento, del volcado) | amount | hogar | Desde el 2026-11-25 (H.4): no usa líneas de `decisions.tsv` |
 | 20 | `ConsumptionFirm/CapitalFirm.payInterests liquidez ≥ servicio` | 2201 | `ConsumptionFirm.java:659`, `CapitalFirm.java:330` | amount | — | |
 | 21 | `CopyOf…2WagesEnd.payWages masa salarial > depósito` | 2275 | `CopyOfConsumptionFirm2WagesEnd.java:127`, `CopyOfCapitalFirm2WagesEnd.java:128` | amount | — | |
 | 21 | `… salario < depósito` | 2299 | `CopyOfConsumptionFirm2WagesEnd.java:149`, `CopyOfCapitalFirm2WagesEnd.java:147` | amount | — | Agente: la empresa (el trabajador sale del orden) |
@@ -228,6 +229,22 @@ Forzar lleva al port a un camino que, con sus valores, no habría tomado. Esta s
 - **Paso 3 (motor):** los caminos "Seguir con …" y R1 son cambios en las ramas forzadas, que solo se alcanzan con el registrador en modo oráculo. Con eso el modo PRNG y V4 no cambian, y el hash de estado en PRNG antes y después lo verifica.
 - **Paso 4 (arnés):** R2 (consumo de líneas sobre un residuo, con el control absoluto) y R4 (control de NaN), con sus contadores por evento.
 - **Para que aparezcan los R3:** el error dice "rama forzada no portada". Si aparece uno en el V3, se para y se consulta.
+
+### H.4 El techo del lote de un depósito de hogar (depósito de hogar negativo portado; Nico, 2026-11-25)
+
+Nico aprobó portar el depósito de hogar negativo (reglas-caiani.md, sec. 19) con esta condición: la comparación del techo del lote es una **decisión frágil**, se registra acá con su margen y d1 fuerza la rama de JMAB en modo oráculo.
+
+- **Lugar:** `PaymentBatch.settle neto del hogar > saldo` (`SITE_HOUSEHOLD_CEILING`, `caiani/payments.ts`; registrador `decideHouseholdCeiling`, `caiani/decisions.ts`). Una por cada depósito de hogar que paga en neto en un lote (eventos 18, 20, 21, 24…), en el orden de las cuentas que pagan del lote, al cerrarlo. Clase `amount`; agente, el hogar.
+- **Port:** lo pagado en neto en `double` (la suma de `controlledRound`) contra el saldo del depósito al empezar el lote, en µ. Verdadero (lo supera): el depósito no tiene techo y queda negativo, como en JMAB. Falso: el techo de siempre (saldo ≥ 0 si el `double` lo es).
+- **JMAB:** no tiene lote, así que no hay una línea de `decisions.tsv` (la decisión no consume líneas del registro). Su rama es el **signo de su depósito al cerrar el evento** (negativo ⇔ pagó en neto más que su saldo), que el arnés lee del volcado "después" del evento (`DecisionRecorder.closeBalance`, `householdDepositBalances` en `test/support/jmab-dump.ts`; en el suelto, en el encadenado y en la V3 que cruza ticks).
+- **Margen (fragilidad):** el de los montos: **2 µ en el suelto y 2k µ en el encadenado**, sobre |neto − saldo| del port (sin la corrección del error de entrada) y sobre |saldo de JMAB al cerrar|. Distintas y frágiles de los dos lados: la rama de JMAB (forzada `frágil`, alarma si > 2 µ); distintas sin serlo: error, como d1. En modo oráculo sin el saldo de JMAB: error solo si la del port es frágil.
+- **Caminos de la rama forzada:**
+  - forzada a "con techo" (JMAB ≥ 0, el port lo supera): con el neto < saldo + 1 µ, el techo deja el depósito en 0; con el neto ≥ saldo + 1 µ no hay redondeo factible: **R3** (error "rama forzada no portada");
+  - forzada a "sin techo" (JMAB < 0, el port no lo supera): el redondeo puede dejar el depósito en −1 µ, con el signo de JMAB (no es un saldo negativo que JMAB no tenga: R1 no aplica).
+- **En PRNG** (sin registrador) es la comparación sola: lo que se verifica con el hash es que en las réplicas sin la rama nunca da verdadero.
+- **Medido en el V3** (`pnpm test:v3` del 2026-11-25, las doce corridas del base y las `p5-neg-g20-s*`): ninguna frágil ni forzada; la distancia mínima en todas es 6.670 µ (ningún neto cerca del saldo, tampoco por ruido de las sumas). En el tick 223 de s11 (evento 20, el caso nuevo) la decisión sale verdadera a 7.190 µ.
+
+**"Aporte negativo" con el patrimonio del hogar negativo (punto 3 de Nico, 2026-11-25).** El signo del aporte es el de patrimonio del hogar × pérdida del préstamo / pérdida total. Con el depósito negativo dentro del lote, el patrimonio puede ser negativo y el aporte da negativo sin que las pérdidas crucen 0. El operando de la decisión es **el más cercano a 0** entre la pérdida (la del préstamo o la total, como antes) y el patrimonio del hogar, cada uno relativo a su valor al empezar (las pérdidas, al empezar el reparto; el patrimonio, al empezar la parte del reparto de ese hogar; con patrimonio inicial 0, distancia 0). Con una pérdida inicial en 0 µ, el operando sigue siendo esa pérdida (regla del 2026-11-16). El oráculo registra la pérdida como antes: si la decisión se diera vuelta por el patrimonio, la distancia de JMAB se mide con su pérdida y el V3 da error (no visto).
 
 ## I. Paso 2 hecho: oráculo instrumentado y verificado en el tick 133 (2026-11-16)
 

@@ -161,6 +161,13 @@ export class DecisionRecorder {
   readonly aggregateError = new Map<string, number>();
   /** Si la última decisión fue forzada (lo leen los caminos de la rama forzada). */
   lastForced = false;
+  /**
+   * Saldo de JMAB (µ, `double`) del depósito de un hogar al cerrar el evento, del volcado "después" del evento (lo pone el
+   * arnés del V3; `undefined` si el contrato no es el depósito de un hogar). Es la rama de JMAB de la decisión del techo
+   * del lote (`decideHouseholdCeiling`): JMAB no tiene lote, y su depósito queda negativo al cerrar el evento justo cuando
+   * lo que pagó en neto supera su saldo.
+   */
+  closeBalance: ((contract: number) => number | undefined) | null = null;
 
   record(site: string, outcome: number, a: number, b: number, distance: number, tolerance: Tolerance, _agent?: number): void {
     const ev = this.log[this.event] ?? (this.log[this.event] = {});
@@ -359,6 +366,53 @@ export class DecisionRecorder {
     return n;
   }
 
+  /**
+   * Techo del lote de un depósito de hogar (`householdCeiling`; aprobado por Nico el 2026-11-25 con esta condición: es una
+   * decisión frágil, inventario-decisiones.md, sec. H). Port: lo pagado en neto en `double` (`net`, µ) supera el saldo al
+   * empezar el lote (`cap`, µ). JMAB no tiene lote: su rama es el signo de su depósito al cerrar el evento (negativo ⇔ pagó
+   * en neto más que su saldo), que el arnés lee del volcado "después" (`closeBalance`); no consume líneas de
+   * `decisions.tsv`. Margen de fragilidad: el de los montos (2 µ en el suelto, 2k µ en el encadenado), sobre |net − cap| del
+   * port y |saldo al cerrar| de JMAB. Distintas y frágiles de los dos lados: la rama de JMAB (`frágil`); distintas sin serlo:
+   * error, como d1. Sin el saldo de JMAB (un registrador en modo oráculo sin `closeBalance`): error si la del port es frágil.
+   */
+  decideHouseholdCeiling(site: string, net: number, cap: number, contract: number, agent: number): boolean {
+    this.lastForced = false;
+    const outcome = net > cap;
+    const distance = decisionDistance(net, cap, 'amount', undefined, false, site);
+    this.record(site, outcome ? 1 : 0, net, cap, distance, 'amount', agent);
+    if (!this.oracle) return outcome;
+    const tol = this.fragility('amount');
+    const j = this.closeBalance?.(contract);
+    if (j === undefined) {
+      if (distance <= tol) throw new Error(`d1: techo del lote frágil en "${site}" (evento ${this.event}, hogar ${this.toJmab(agent)}) sin el saldo de JMAB al cerrar el evento (closeBalance)`);
+      return outcome;
+    }
+    const jOutcome = j < 0;
+    if (jOutcome === outcome) return outcome;
+    const distanceJ = Math.abs(j);
+    if (!(distance <= tol && distanceJ <= tol)) {
+      throw new Error(
+        `d1: decisión distinta de JMAB y no frágil en "${site}" (evento ${this.event}, hogar ${this.toJmab(agent)}): port neto ${net} µ, ` +
+          `saldo ${cap} µ (distancia ${distance}); JMAB saldo al cerrar ${j} µ`,
+      );
+    }
+    this.forced.push({
+      event: this.event,
+      index: -1,
+      site,
+      agent,
+      kind: 'frágil',
+      port: outcome ? 1 : 0,
+      jmab: jOutcome ? 1 : 0,
+      distancePort: distance,
+      distancePortRaw: distance,
+      distanceJmab: distanceJ,
+      alarm: Math.max(distance, distanceJ) > DECISION_TOLERANCE.amount,
+    });
+    this.lastForced = true;
+    return jOutcome;
+  }
+
   /** Al terminar el evento: una decisión de JMAB sin par en el port es falla. */
   finishEvent(event: number): void {
     if (!this.oracle) return;
@@ -399,6 +453,14 @@ export function oracleDecisions(): boolean {
 /** Si la última decisión registrada fue forzada a la rama de JMAB (solo en modo oráculo). */
 export function lastDecisionForced(): boolean {
   return active !== null && active.lastForced;
+}
+
+/**
+ * Techo del lote de un depósito de hogar (ver `DecisionRecorder.decideHouseholdCeiling`): `net > cap` (µ). Sin registrador
+ * (modo PRNG, V4, la app), la comparación sola.
+ */
+export function householdCeiling(site: string, net: number, cap: number, contract: number, agent: number): boolean {
+  return active ? active.decideHouseholdCeiling(site, net, cap, contract, agent) : net > cap;
 }
 
 /** R2 de la búsqueda de oferta sobre un residuo (ver `DecisionRecorder.consumeResidue`). */

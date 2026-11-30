@@ -39,6 +39,7 @@ import {
   type FirmState,
   type HouseholdState,
   type Lags,
+  type RuleParams,
   type Sector,
 } from '../../src/caiani';
 
@@ -252,10 +253,15 @@ const MICRO_FIELDS = {
   },
 } as const;
 
-export function stateFromDump(d: Dump): CaianiState {
+/**
+ * `rules`: las reglas de la corrida del oráculo (por defecto, las del base). Una corrida de un escenario de V5 (p. ej. γ2 = 0,
+ * `p5-neg-g20-s*`) se reconstruye con las suyas (`ALL_RUNS`, test/support/v3-runs.ts; depósito de hogar negativo, pedido de
+ * Nico, 2026-11-25).
+ */
+export function stateFromDump(d: Dump, rules: Readonly<RuleParams> = RULES): CaianiState {
   const inputValues = new Map<number, number>();
   const initialAmounts = new Map<number, number>();
-  const s = buildStateFromDump(d, inputValues, initialAmounts);
+  const s = buildStateFromDump(d, inputValues, initialAmounts, rules);
   INPUT_VALUES.set(s, inputValues);
   const { toJ } = idMaps(d.meta);
   const fields = new Map<string, number>();
@@ -288,7 +294,7 @@ export function stateFromDump(d: Dump): CaianiState {
   return s;
 }
 
-function buildStateFromDump(d: Dump, inputValues: Map<number, number>, initialAmounts: Map<number, number> = new Map()): CaianiState {
+function buildStateFromDump(d: Dump, inputValues: Map<number, number>, initialAmounts: Map<number, number> = new Map(), rules: Readonly<RuleParams> = RULES): CaianiState {
   const { meta, agents } = d;
   const { toJ, fromJ, jmabIds } = idMaps(meta);
   const agentOf = (id: AgentId): J => {
@@ -481,7 +487,7 @@ function buildStateFromDump(d: Dump, inputValues: Map<number, number>, initialAm
   return {
     init: INITIALISER,
     structure: STRUCTURE,
-    rules: RULES,
+    rules,
     round: meta.round,
     ledger: ledgerState,
     populations: {
@@ -1043,4 +1049,28 @@ export function compareState(s: CaianiState, d: Dump, opts: CompareOptions = {})
   same('BC demanda de bonos', s.centralBank.bondDemand, jcb['bondDemand']);
 
   return { diffs, total, counts, amountFields, doubleFieldsOver, scaled, maxRelFromAmountsWhere, indeterminate };
+}
+
+/**
+ * Saldo de JMAB (µ, `double`) de un depósito de hogar del port en el volcado `dump` (el de después del evento): la rama de
+ * JMAB de la decisión del techo del lote (`DecisionRecorder.closeBalance`; depósito de hogar negativo portado, aprobado por
+ * Nico el 2026-11-25, con esa decisión frágil en inventario-decisiones.md, sec. H). El depósito se identifica por su
+ * tenedor y su posición en la lista de depósitos del hogar (el mismo orden en el port y en JMAB). `undefined` si el contrato
+ * no es el depósito de un hogar. El volcado se lee recién la primera vez que hace falta.
+ */
+export function householdDepositBalances(s: CaianiState, dump: () => Dump): (contract: number) => number | undefined {
+  let toJ: ((id: AgentId) => number) | undefined;
+  return (contract) => {
+    const c = s.ledger.contracts[contract];
+    if (!c || c.kind !== 'deposit') return undefined;
+    const holder = s.ledger.agents[c.holder]!;
+    if (holder.sector !== 'household') return undefined;
+    const k = holder.assets[KIND_INDEX.deposit]!.indexOf(contract);
+    const d = dump();
+    toJ ??= idMaps(d.meta).toJ;
+    const j = d.agents.get(toJ(c.holder));
+    const it = j ? ((j['SimpleAbstractAgent.stockMatrix'] as J[][][])[0]![1]![k] as J | undefined) : undefined;
+    if (!it) throw new Error(`hogar ${toJ(c.holder)}: el volcado no tiene su depósito ${k} (contrato ${contract} del port)`);
+    return itemValue(it, 'deposit') * MICRO_PER_UNIT;
+  };
 }

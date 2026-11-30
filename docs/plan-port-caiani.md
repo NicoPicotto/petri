@@ -131,7 +131,7 @@ Hay tres versiones distintas, y no son iguales:
   - **Réplicas:** **50 por lado y por escenario**, de 400 trimestres. `.jar`: el lanzador del paper sin semilla fija, como en V4. Port: semillas 1, 2, … en cada escenario.
   - **Estadísticos:** por réplica, los 9 promedios de la tendencia de V4 (filtro HP λ = 1600, últimos 100 trimestres, `analyze_baseline.py`); por escenario, la fracción de colapsos.
   - **Colapsos** (desempleo > 0,8, como `BaselineAnalysis.R` y `SensitivityExperimentAnalysis.R`): se descartan en los dos lados, sin reemplazo; su fracción se compara con la prueba exacta de **Fisher**. **Modificado por la enmienda 3** (abajo): se descartan también las réplicas con el evento numérico, y Fisher compara la frecuencia del evento.
-  - **Pruebas:** **Welch** por escenario y estadístico (90) y Fisher por escenario (10); **Holm al 1%** sobre las 100 (101 con la enmienda 3, abajo).
+  - **Pruebas:** **Welch** por escenario y estadístico (90) y Fisher por escenario (10); **Holm al 1%** sobre las 100 (101 con la enmienda 3 y 92 con la aclaración del 2026-11-29, abajo).
   - **Tamaño:** |media del port − media del `.jar`| < **0,7 desvíos entre réplicas del `.jar` en el escenario**.
   - **Un estadístico pasa** si Holm no rechaza **y** se cumple el tamaño (los colapsos, solo Holm).
   - **Resultado,** como en V4:
@@ -158,7 +158,19 @@ Hay tres versiones distintas, y no son iguales:
       - Port: el trimestre del primer rescate con ratios no finitos.
       - `.jar`: el trimestre del primer agregado no finito, menos el desfasaje medido con el oráculo: **0 trimestres, constante** (γ1 = 0, semillas 1–3: rescate y primer agregado no finito en los ticks 230, 238 y 247; confirmado en la vigilancia de ςk = 40, semilla 34: los dos en el 309).
       - Las réplicas sin evento en 400 trimestres entran solo en Fisher.
-    - **Familia:** Holm al 1% sobre 101 pruebas (90 Welch, 10 Fisher y la de γ1 = 0).
+    - **Familia:** Holm al 1% sobre 101 pruebas (90 Welch, 10 Fisher y la de γ1 = 0). **Pasa a 92 por la aclaración del 2026-11-29** (abajo).
+    - **Aclaración del criterio (Nico, 2026-11-29, antes de ver resultados de V5): γ1 = 0 no tiene las 9 pruebas de Welch de las medias.**
+      - **Motivo:** las 50 réplicas del `.jar` en γ1 = 0 tienen el evento (arriba, "Motivo"); por el descarte, no queda ninguna réplica del `.jar` para las medias y esas 9 pruebas no existen, haga lo que haga el port. Se decide sin datos del port.
+      - **Se sacan de la familia;** no entran con p = 1, porque eso inflaría Holm con pruebas que no existen.
+      - **Familia:** Holm al 1% sobre **92** pruebas: 81 Welch (9 escenarios × 9 estadísticos), 10 Fisher y la del trimestre del evento en γ1 = 0.
+      - Si en otro escenario una prueba de la familia no se puede hacer (menos de 2 réplicas para las medias en algún lado), el criterio no lo prevé: no se da resultado y se consulta. Lo aplica `reference/tools/v5_compare.py`.
+    - **Corte de las réplicas del port en γ1 = 0 (Nico, 2026-11-29): en el trimestre del evento.**
+      - Es un corte del criterio, no un error, y está en las herramientas (`port-v4.test.ts` con `STOP_AT_EVENT=1`, que pone `run-v5-port-neg.py` en γ1 = 0). El motor no cambia.
+      - El trimestre del evento corre completo y la réplica termina con DONE. Sin evento, corre los 400 trimestres.
+      - **Motivo:** después del evento, el port puede llegar a una rama del rescate que no está portada: una quita mayor que los depósitos del banco, que solo se alcanza por la adaptación del rescate con ratios finitos, que JMAB no tiene (pendientes.md). Lo que pasa después del evento no entra en el criterio de γ1 = 0, que usa solo el trimestre del evento y la frecuencia.
+      - **Réplicas del 2026-11-26:**
+        - las semillas 1 y 2 cortaron con ese error después del evento: valen tal como están;
+        - la semilla 3 corrió los 400 trimestres: vale tal como está.
     - **Se decidió sin ninguna comparación port contra `.jar`:** no se calcularon medias, desvíos ni pruebas del port en V5. Del port se vio solo el estado de las corridas y el conteo de réplicas con `bailoutNonFiniteRatios` > 0 (ςk = 5: 1; ςk = 40: 1; el resto: 0).
   - **Enmienda 2 (Nico, 2026-11-21): σ solo de las empresas de consumo.**
     - **Motivo:** el barrido publicado de σ cambia solo `consumptionFirmPrototype.shareOfExpIncomeAsDeposit` (carpeta *Consumption Firms Precautionary Deposits Sensitivity*; caiani-referencia.md). `sensitivity.prop` lo tiene en dos líneas separadas (13 y 15), y JABM combina las líneas activas en grilla.

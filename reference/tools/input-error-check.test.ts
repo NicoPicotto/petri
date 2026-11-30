@@ -21,7 +21,7 @@
  * Cuota antes del redondeo (2026-11-16): si el motor da `exact` en una anotación (`derivedContract`, `derivedValue`), el
  * verdadero es exact en A − exact en B (B corre con su propio registrador), sin el redondeo de salida del evento (restos
  * mayores del 28, arrastre del 8); el umbral es el de los pagos (0,1 µ).
- * Variables: TICKS=1,50 EVENTS=24,25 (por defecto, las once corridas y los eventos 8, 10 y 18–37).
+ * Variables: TICKS=1,50 EVENTS=24,25 (por defecto, las corridas de `RUN` y los eventos 8, 10, 18–37 y 75).
  */
 import { expect, it } from 'vitest';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -29,12 +29,21 @@ import { fileURLToPath } from 'node:url';
 import * as C from '../../packages/engine/src/caiani';
 import { INPUT_FIELDS, INPUT_VALUES, idMaps, readDump, stateFromDump } from '../../packages/engine/test/support/jmab-dump';
 import { InputCarry } from '../../packages/engine/test/support/input-carry';
+import { ALL_RUNS } from '../../packages/engine/test/support/v3-runs';
 
 const ORACLE = fileURLToPath(new URL('../p0/runs/oracle/', import.meta.url));
 const RUN: Record<number, string> = {
   1: 'p3-t1', 50: 'p3-t50', 81: 'p3-t81', 108: 'p3-t108', 128: 'p3-t128', 133: 'p3-t133', 146: 'p3-t146', 161: 'p3-t161',
   292: 'p3-s102-t292', 293: 'p3-s102-t293', 300: 'p3-s102-t300', 103: 'p3-s104-t103',
+  // Depósito de hogar negativo (pedido de Nico, 2026-11-25): las corridas del V3 en γ2 = 0 (test/support/v3-runs.ts).
+  91: 'p5-neg-g20-s2', 204: 'p5-neg-g20-s6', 207: 'p5-neg-g20-s29', 222: 'p5-neg-g20-s11', 223: 'p5-neg-g20-s11',
 };
+/** Reglas de cada corrida (las de `ALL_RUNS`: los escenarios de V5 encima de las del base). */
+const RULES_OF = new Map(ALL_RUNS.map((r) => [r.tick, r.rules ? { ...C.RULES, ...r.rules } : C.RULES]));
+/** Eventos fuera de la comparación (`excluded` de `ALL_RUNS`, limitación documentada): no se controlan (se anota en la salida). */
+const EXCLUDED_OF = new Map<number, { events: readonly number[]; why: string } | undefined>(ALL_RUNS.map((r) => [r.tick, r.excluded]));
+// Hasta el 2026-11-25 el tick 222, evento 19, estaba fuera del control: la anotación del segundo traspaso parcial de una
+// empresa usaba el δ del saldo inicial del destino. Corregida ese día con el OK de Nico (`capitalPurchase`, events.ts).
 const EV: Record<number, (s: C.CaianiState, r: C.CaianiRng) => unknown> = {
   // 2026-11-16 (pedido de Nico): también los eventos 8 (intereses de depósitos) y 10 (mercado de crédito).
   8: (s) => C.depositInterestEvent(s), 10: C.creditMarketEvent,
@@ -132,6 +141,11 @@ it('control de las anotaciones del error de entrada', async () => {
     const dir = `${ORACLE}${RUN[tick]}/state/`;
     const draws = C.parseDraws(readFileSync(`${ORACLE}${RUN[tick]}/draws.tsv`, 'utf8'));
     for (const e of EVENTS) {
+      const excl = EXCLUDED_OF.get(tick);
+      if (excl?.events.includes(e)) {
+        notes.push(`tick ${tick}, evento ${e}: no se controla (${excl.why})`);
+        continue;
+      }
       // Ceder una macrotarea por evento: con once corridas y los eventos 18–37 el test dura ~6 minutos y, sin ceder, el
       // worker no atiende su RPC y vitest informa "Timeout calling onTaskUpdate" (2026-11-16; como en el V3, sec. 1).
       await new Promise((r) => setImmediate(r));
@@ -143,22 +157,23 @@ it('control de las anotaciones del error de entrada', async () => {
         return r;
       };
       // Estado A y sus δ.
-      const A = stateFromDump(dump);
+      const A = stateFromDump(dump, RULES_OF.get(tick) ?? C.RULES);
       const jv = INPUT_VALUES.get(A)!;
       const jf = INPUT_FIELDS.get(A)!;
       // Estado B: el mismo volcado con los valores de JMAB.
-      const B = stateFromDump(dump);
+      const B = stateFromDump(dump, RULES_OF.get(tick) ?? C.RULES);
       for (const c of Object.values(B.ledger.contracts)) {
         const v = jv.get(c.id);
         if (v !== undefined) c.amount = v;
         const ia = jf.get(`contrato:${c.id}:initialAmount`);
         if (ia !== undefined) c.initialAmount = (c.initialAmount as number) - ia;
       }
-      // Evento 75 (2026-11-16): los préstamos y adelantos que JMAB cierra con un residuo de punto flotante (≤ 10⁻⁶ µ; en A y
-      // en el port son 0) quedan en 0 también en B; si no, `cleanup` los toma como un vencimiento con saldo (error explícito).
-      if (e === 75) {
-        for (const c of Object.values(B.ledger.contracts)) if ((c.kind === 'loan' || c.kind === 'advance') && Math.abs(c.amount) < 1e-6) c.amount = 0;
-      }
+      // "0 en µ es 0" en B (aprobado por Nico el 2026-11-25; antes, solo préstamos y adelantos en el evento 75, desde el
+      // 2026-11-16): todo contrato que JMAB deja con un residuo de punto flotante (|saldo| < 10⁻⁶ µ; en A y en el port es 0) queda
+      // en 0 también en B. Caso que lo pidió: la última cuota de un préstamo, que JMAB deja en −4,26·10⁻¹⁴ unidades (s6, tick
+      // 204: la quiebra del evento 21 lo cargaba en B como un lugar negativo); en el 75, `cleanup` lo tomaría como un
+      // vencimiento con saldo.
+      for (const c of Object.values(B.ledger.contracts)) if (c.amount !== 0 && Math.abs(c.amount) < 1e-6) c.amount = 0;
       const agentsB = new Map<number, Record<string, number>>();
       for (const a of [...B.households, ...B.consumptionFirms, ...B.capitalFirms, ...B.banks, B.centralBank]) agentsB.set(a.id, a as unknown as Record<string, number>);
       for (const [key, d] of jf) {

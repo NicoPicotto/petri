@@ -7,7 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { Rng } from '../src/rng';
 import { addAgent, applyPayments, assertLedger, contractOf, createLedger, open, pay, type Ledger } from '../src/caiani/ledger';
 import { assertFlows, beginPeriod } from '../src/caiani/flows';
-import { PaymentBatch, RELAXED_EPSILON, controlledRound, type PaymentGroups } from '../src/caiani/payments';
+import { PaymentBatch, RELAXED_EPSILON, SITE_HOUSEHOLD_CEILING, controlledRound, type PaymentGroups } from '../src/caiani/payments';
+import { DecisionRecorder, withDecisions } from '../src/caiani/decisions';
 
 /** Grupos de una lista de pagos dados como [banco que paga, cuenta que paga, cuenta que cobra, banco que cobra]. */
 function groups(rows: [number, number, number, number][]): PaymentGroups {
@@ -427,12 +428,14 @@ describe('PaymentBatch: pagos pendientes en double y cierre del evento', () => {
   it('applyPayments es atómico: si un saldo final quedaría negativo, no modifica nada', () => {
     const w = world();
     const before = JSON.stringify(w.L.contracts);
+    // La cuenta que se sobregira es la de la empresa: el depósito de un hogar sí puede quedar negativo (reglas-caiani.md,
+    // sec. 19).
     expect(() =>
       applyPayments(w.L, [
-        { from: w.d1, to: w.fd, amount: 200, category: 'consumption' },
-        { from: w.d1, to: w.fd, amount: 200, category: 'consumption' },
+        { from: w.fd, to: w.d1, amount: 200, category: 'wages' },
+        { from: w.fd, to: w.d1, amount: 200, category: 'wages' },
       ]),
-    ).toThrow(/quedaría en -100/);
+    ).toThrow(/quedaría en -400/);
     expect(JSON.stringify(w.L.contracts)).toBe(before);
     expect(w.L.flowLog).toEqual([]);
   });
@@ -447,6 +450,115 @@ describe('PaymentBatch: pagos pendientes en double y cierre del evento', () => {
     ]);
     expect(amt(w.L, w.fd)).toBe(0);
     assertFlows(w.L, w.cp);
+  });
+});
+
+describe('PaymentBatch: techo del depósito de un hogar (depósito de hogar negativo portado; reglas-caiani.md, sec. 1 y 19)', () => {
+  it('neto en double por encima del saldo: sin techo, el depósito queda negativo a < 1 µ del double y se cuenta', () => {
+    const w = world();
+    const batch = new PaymentBatch(w.L);
+    // El hogar 1 (300 µ) paga 250,4 + 150 = 400,4 µ y cobra 0,2 µ: neto 400,2 µ > 300. En double queda en −100,2 µ.
+    batch.pay(w.d1, w.fd, 250.4, 'ownersBailout');
+    batch.pay(w.d1, w.d3, 150, 'ownersBailout');
+    batch.pay(w.d2, w.d1, 0.2, 'wages');
+    const r = batch.settle();
+    expect(r.relaxed).toBe(false);
+    expect([-100, -101]).toContain(amt(w.L, w.d1));
+    expect(w.L.stats.negativeHouseholdDeposits).toBe(1);
+    assertLedger(w.L);
+    assertFlows(w.L, w.cp);
+  });
+
+  it('neto que no supera el saldo: el techo se mantiene (0 exacto, nunca −1 µ); sin casos, el contador no aparece', () => {
+    const w = world();
+    const batch = new PaymentBatch(w.L);
+    batch.pay(w.d1, w.fd, 100.5, 'consumption');
+    batch.pay(w.d1, w.fd, 100.25, 'consumption');
+    batch.pay(w.d1, w.fd, 99.25, 'consumption');
+    batch.settle();
+    expect(amt(w.L, w.d1)).toBe(0);
+    expect('negativeHouseholdDeposits' in w.L.stats).toBe(false);
+  });
+
+  it('la decisión se registra (lugar, neto contra saldo, en µ) y sin registrador es la comparación sola', () => {
+    const w = world();
+    const rec = new DecisionRecorder();
+    withDecisions(rec, 20, () => {
+      const batch = new PaymentBatch(w.L);
+      batch.pay(w.d1, w.fd, 301.5, 'ownersBailout'); // supera por 1,5 µ: frágil
+      batch.pay(w.d2, w.fd, 10, 'ownersBailout'); // no supera: 290 µ de distancia
+      batch.settle();
+    });
+    const site = rec.log[20]![SITE_HOUSEHOLD_CEILING]!;
+    expect(site.outcomes).toEqual([1, 0]);
+    expect(site.fragile).toBe(1);
+    expect(site.minDistance).toBe(1.5);
+    expect([-1, -2]).toContain(amt(w.L, w.d1));
+    expect(amt(w.L, w.d2)).toBe(290);
+  });
+
+  /** Registrador en modo oráculo (sin líneas de `decisions.tsv`: esta decisión no las usa) con el saldo de JMAB al cerrar. */
+  const oracleRec = (close: Map<number, number>) => {
+    const rec = new DecisionRecorder();
+    rec.oracle = new Map();
+    rec.closeBalance = (c) => close.get(c);
+    return rec;
+  };
+
+  it('modo oráculo: frágil de los dos lados y JMAB ≥ 0 al cerrar → se mantiene el techo (rama de JMAB) y el depósito queda en 0', () => {
+    const w = world();
+    // Neto 300,4 µ contra 300: el port lo supera por 0,4 µ; JMAB cierra en +0,3 µ (frágil de los dos lados).
+    const rec = oracleRec(new Map([[w.d1, 0.3]]));
+    withDecisions(rec, 20, () => {
+      const batch = new PaymentBatch(w.L);
+      batch.pay(w.d1, w.fd, 300.4, 'ownersBailout');
+      batch.settle();
+    });
+    expect(amt(w.L, w.d1)).toBe(0);
+    expect(rec.forced).toHaveLength(1);
+    expect(rec.forced[0]).toMatchObject({ site: SITE_HOUSEHOLD_CEILING, kind: 'frágil', port: 1, jmab: 0, alarm: false });
+    expect(rec.forced[0]!.distancePort).toBeCloseTo(0.4, 12);
+    expect(rec.forced[0]!.distanceJmab).toBe(0.3);
+  });
+
+  it('modo oráculo: frágil y JMAB < 0 al cerrar → sin techo (rama de JMAB) aunque el port no supere el saldo', () => {
+    const w = world();
+    const rec = oracleRec(new Map([[w.d1, -0.6]]));
+    withDecisions(rec, 21, () => {
+      const batch = new PaymentBatch(w.L);
+      batch.pay(w.d1, w.fd, 299.7, 'ownersBailout'); // el port queda en +0,3 µ en double
+      batch.settle();
+    });
+    expect([0, 1]).toContain(amt(w.L, w.d1));
+    expect(rec.forced).toHaveLength(1);
+    expect(rec.forced[0]).toMatchObject({ port: 0, jmab: 1 });
+  });
+
+  it('modo oráculo: distinta de JMAB y no frágil es error; sin el saldo de JMAB, error solo si es frágil; R3 con ≥ 1 µ por encima', () => {
+    const run = (close: Map<number, number> | null, amount: number) => {
+      const w = world();
+      const rec = close ? oracleRec(close) : Object.assign(new DecisionRecorder(), { oracle: new Map() });
+      withDecisions(rec, 20, () => {
+        const batch = new PaymentBatch(w.L);
+        batch.pay(w.d1, w.fd, amount, 'ownersBailout');
+        batch.settle();
+      });
+      return amt(w.L, w.d1);
+    };
+    const w0 = world();
+    expect(() => run(new Map([[w0.d1, 50]]), 310)).toThrow(/no frágil/);
+    expect(() => run(null, 300.5)).toThrow(/sin el saldo de JMAB/);
+    expect(run(null, 310)).toBe(-10);
+    // El port supera por 1,5 µ y JMAB cierra en +0,5 µ: frágil, pero con el techo no hay redondeo factible.
+    expect(() => run(new Map([[w0.d1, 0.5]]), 301.5)).toThrow(/rama forzada no portada/);
+  });
+
+  it('el depósito de una empresa conserva el techo: pagar en neto más que su saldo no tiene redondeo factible', () => {
+    const w = world();
+    const batch = new PaymentBatch(w.L);
+    batch.pay(w.d1, w.fd, 5, 'consumption');
+    batch.pay(w.fd, w.d2, 7.5, 'wages');
+    expect(() => batch.settle()).toThrow(/no hay redondeo factible/);
   });
 });
 

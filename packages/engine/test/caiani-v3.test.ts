@@ -34,6 +34,7 @@ import {
   withInputs,
   scaleTerms,
   type InputTerm,
+  RULES,
   type CaianiRng,
   type CaianiState,
 } from '../src/caiani';
@@ -43,7 +44,7 @@ import { decisionsFile, nanFields, readOracleDecisions } from './support/jmab-de
 import { ALL_RUNS } from './support/v3-runs';
 import { EVENTS, LAST, afterDump, checkCompare, d1Report as d1EventReport, lastEdges, newD1Totals, prevEvent, resetLastEdges } from './support/v3-steps';
 import type { OracleDecision } from '../src/caiani';
-import { INPUT_FIELDS, INPUT_VALUES, V3_CHAIN_RHO, chainedAmountTol, compareState, dumpExists, idMaps, readDump, stateFromDump, type Dump, type ScaleSource } from './support/jmab-dump';
+import { INPUT_FIELDS, INPUT_VALUES, V3_CHAIN_RHO, chainedAmountTol, compareState, dumpExists, householdDepositBalances, idMaps, readDump, stateFromDump, type Dump, type ScaleSource } from './support/jmab-dump';
 
 /**
  * Tiempo máximo de cada test del V3: 5 minutos. Con la máquina cargada (otras corridas, el oráculo) un evento que
@@ -61,6 +62,12 @@ const ORACLE = fileURLToPath(new URL('../../../reference/p0/runs/oracle/', impor
  */
 const PENDING: { tick: number; event: number; error: RegExp; why: string }[] = [];
 const pendingOf = (tick: number, event: number) => PENDING.find((p) => p.tick === tick && p.event === event);
+
+/**
+ * Propiedad del `modelFile.xml` de cada regla que un escenario cambia (las de V5: plan-port-caiani.md, sec. 4; hoy solo la de
+ * γ2, la de las corridas `p5-neg-g20-s*`). Las otras, al agregar una corrida de su escenario.
+ */
+const XML_PROPERTY: Record<string, string> = { investmentCapacityWeight: 'capacityWeight' };
 
 /** Modo de la suite (encabezado del archivo): rápido (por defecto) o completo (`PETRI_V3=full`). */
 const FULL = process.env.PETRI_V3 === 'full';
@@ -87,9 +94,21 @@ EVENTS.forEach((x, k) => {
 /** Volcados leídos que se guardan por corrida (~70 MB cada uno). */
 const DUMP_CACHE = 2;
 
-describe.each(RUNS)('V3 por evento contra el oráculo, tick $tick (reference/, fuera de git)', ({ run, tick, only }) => {
-  // Una corrida con `only`: solo el suelto de esos eventos.
-  const steps = only ? STEPS.filter((x) => x.kind === 'single' && only.includes(x.e)) : STEPS;
+describe.each(RUNS)('V3 por evento contra el oráculo, $run, tick $tick (reference/, fuera de git)', ({ run, tick, only, range, rules, excluded }) => {
+  // Una corrida con `only`: solo el suelto de esos eventos. Con `range`: el suelto de esos eventos y el encadenado desde el
+  // principio del tick hasta el último (corridas `p5-neg-g20-s*`, pedido de Nico, 2026-11-25). Con `excluded`: sin el suelto
+  // de esos eventos ni el encadenado desde el primero (limitación documentada; se informa).
+  const chainEnd = Math.min(range ? range.to : Infinity, excluded ? Math.min(...excluded.events) - 1 : Infinity);
+  const steps = (
+    only
+      ? STEPS.filter((x) => x.kind === 'single' && only.includes(x.e))
+      : range
+        ? STEPS.filter((x) => (x.kind === 'single' ? x.e >= range.from && x.e <= range.to : x.e <= chainEnd))
+        : STEPS
+  ).filter((x) => !excluded || (x.kind === 'single' ? !excluded.events.includes(x.e) : x.e <= chainEnd));
+  if (excluded) console.log(`V3 ${run}, tick ${tick}: fuera de la comparación los eventos ${excluded.events.join(', ')} (${excluded.why})`);
+  /** Reglas de la corrida: las del base, con las del escenario (V5) encima. */
+  const runRules = rules ? { ...RULES, ...rules } : RULES;
   const dir = `${ORACLE}${run}/state/`;
   // Caché de los últimos volcados leídos (`stateFromDump` y `compareState` no los modifican: copian lo que toman).
   const cache = new Map<string, Dump>();
@@ -175,10 +194,21 @@ describe.each(RUNS)('V3 por evento contra el oráculo, tick $tick (reference/, f
 
   it.skipIf(!available)('el estado reconstruido desde un volcado coincide con el volcado', () => {
     const d = dumpOf(before);
-    const r = compareState(stateFromDump(d), d);
+    const r = compareState(stateFromDump(d, runRules), d);
     expect(r.diffs).toEqual([]);
     expect(r.counts.maxAmountDiff).toBe(0);
   }, V3_TIMEOUT);
+
+  // Las reglas del escenario son las del XML de la corrida del oráculo (`Model/modelFile.xml`), propiedad por propiedad.
+  it.skipIf(!available || !rules)('las reglas del escenario coinciden con el XML de la corrida del oráculo', () => {
+    const xml = readFileSync(`${ORACLE}${run}/Model/modelFile.xml`, 'utf8');
+    for (const [key, value] of Object.entries(rules ?? {})) {
+      const property = XML_PROPERTY[key];
+      if (!property) throw new Error(`${run}: la regla ${key} no tiene propiedad del XML en XML_PROPERTY`);
+      const found = [...xml.matchAll(new RegExp(`<property name="${property}" value="([^"]+)"`, 'g'))].map((m) => Number(m[1]));
+      expect(found, `${run}: ${property}`).toEqual([value]);
+    }
+  });
 
   // Entre test y test vitest solo espera microtareas: sin ceder una macrotarea, el worker no atiende los
   // mensajes de su RPC durante todo el archivo y, pasado el minuto (con los eventos 11–14), vence el
@@ -200,7 +230,7 @@ describe.each(RUNS)('V3 por evento contra el oráculo, tick $tick (reference/, f
   /** Suelto (`single`) del evento e. */
   const runSingle = (e: number, ev: Step['run']) => {
     requireDecisions();
-    const s = stateFromDump(dumpOf(e === 0 ? before : after(prevEvent(e))));
+    const s = stateFromDump(dumpOf(e === 0 ? before : after(prevEvent(e))), runRules);
     const rng = drawsOf(e);
     const pending = pendingOf(tick, e);
     if (pending) {
@@ -215,6 +245,8 @@ describe.each(RUNS)('V3 por evento contra el oráculo, tick $tick (reference/, f
     const forcedFrom = single.forced.length;
     single.oracle = oracleLines();
     single.toJmab = toJ!;
+    // Rama de JMAB del techo del lote de un depósito de hogar: su saldo al cerrar el evento (inventario-decisiones, sec. H).
+    single.closeBalance = householdDepositBalances(s, () => dumpOf(after(e)));
     // Operandos agregados: la fragilidad se mide con el operando corregido por su error de entrada (punto 3 de Nico).
     single.inputError = (t) => carry.inputError(t);
     withDecisions(single, e, () => withDerived(derived, () => withInputs(inputs, () => ev(s, rng))));
@@ -233,7 +265,7 @@ describe.each(RUNS)('V3 por evento contra el oráculo, tick $tick (reference/, f
     requireDecisions();
     if (k === 0) {
       const d = dumpOf(before);
-      chainedState = stateFromDump(d);
+      chainedState = stateFromDump(d, runRules);
       scales = new ChainScales(chainedState, V3_CHAIN_RHO, idMaps(d.meta).toJ);
       // Valores al empezar la cadena: S = |v₀|.
       compareState(chainedState, d, { scale: scales });
@@ -254,6 +286,7 @@ describe.each(RUNS)('V3 por evento contra el oráculo, tick $tick (reference/, f
     const forcedFrom = chained.forced.length;
     chained.oracle = oracleLines();
     chained.toJmab = toJ!;
+    chained.closeBalance = householdDepositBalances(s, () => dumpOf(after(e)));
     // En el encadenado la fragilidad de los montos es 2k µ (aprobado por Nico, 2026-11-16), sin corrección de entrada.
     chained.inputError = null;
     chained.amountTolerance = chainedAmountTol(k + 1);
@@ -279,8 +312,13 @@ describe.each(RUNS)('V3 por evento contra el oráculo, tick $tick (reference/, f
   it.skipIf(!available)('decisiones: frágiles por evento y dadas vuelta entre el suelto y el encadenado', () => {
     console.log(`Decisiones, tick ${tick}, cada evento suelto:\n  ${summarizeDecisions(single.log).join('\n  ')}`);
     console.log(`Decisiones, tick ${tick}, encadenados:\n  ${summarizeDecisions(chained.log).join('\n  ')}`);
-    // Decisiones que se dan vuelta entre el encadenado y el evento suelto (que arranca del estado de JMAB).
-    const { flips, lengthMismatch } = compareOutcomes(single.log, chained.log);
+    // Decisiones que se dan vuelta entre el encadenado y el evento suelto (que arranca del estado de JMAB). Con `range`, solo
+    // los eventos del suelto (el encadenado corre también los anteriores).
+    // Con `excluded`, solo los eventos que corren en los dos.
+    const both = (ev: string) => (!range || Number(ev) >= range.from) && Number(ev) <= chainEnd;
+    const chainedLog = range ? Object.fromEntries(Object.entries(chained.log).filter(([ev]) => both(ev))) : chained.log;
+    const singleLog = range ? Object.fromEntries(Object.entries(single.log).filter(([ev]) => both(ev))) : single.log;
+    const { flips, lengthMismatch } = compareOutcomes(singleLog, chainedLog);
     console.log(`Decisiones dadas vuelta, tick ${tick}: ${flips.length}`, JSON.stringify(flips.slice(0, 10)), lengthMismatch);
     console.log(`d1, tick ${tick}: suelto ${JSON.stringify(d1Totals.single)}, encadenado ${JSON.stringify(d1Totals.chained)}`);
     if (FULL && !ONLY_EVENTS && !only) expect(lengthMismatch).toEqual([]);

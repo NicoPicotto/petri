@@ -97,6 +97,9 @@ import {
   initialize,
   requiredWorkers,
   targetOutput,
+  DecisionRecorder,
+  withDecisions,
+  SITE_BANKRUPTCY,
   type CaianiRng,
   type CaianiState,
   type FirmState,
@@ -1401,12 +1404,81 @@ describe('evento 20 (servicio de la deuda): casos a mano', () => {
     expect(Math.abs(bankB.currentNonPerformingLoans - nplB - losses[1]! * 1e6)).toBeLessThan(2);
   });
 
-  it('quiebra con el depósito de un hogar que no alcanza para su aporte y nada que cobrar en el evento: queda negativo al cerrar el evento 20, error explícito (no visto en el base)', () => {
-    // Aprobado por Nico (2026-11-18; reglas-caiani.md, sec. 19): el negativo se permite dentro del lote, no al cerrar.
-    const { s } = bankruptConsumptionFirm(200); // D = min(100, 38,1) = 38,1
+  it('quiebra con el depósito de un hogar que no alcanza para su aporte y nada que cobrar en el evento: queda negativo al cerrar el evento 20, como JMAB, y el impuesto negativo del 24 lo deja en 0', () => {
+    // Depósito de hogar negativo portado (aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 19). Antes (2026-11-18)
+    // era un error explícito al cerrar el evento.
+    const { s, L } = bankruptConsumptionFirm(200); // D = min(100, 38,1) = 38,1
     const h = s.households[0]!;
     h.consumptionGoods = [{ quantity: 1, value: 1e9, price: 1e9, unitCost: 0, age: 0, producer: s.consumptionFirms[2]!.id, duration: 1 }];
-    expect(() => creditInterestsEvent(s)).toThrow(new RegExp(`depósito del hogar ${h.id} queda negativo .* al cerrar el evento 20`));
+    const dep = firstAsset(L, h.id, 'deposit')!;
+    const d0 = dep.amount;
+    const cp = beginPeriod(L);
+    creditInterestsEvent(s);
+    expect(assertFlows(L, cp)).toBeUndefined();
+    expect(assertLedger(L)).toBeUndefined();
+    // Paga casi todo D (su patrimonio, con los bienes, es casi todo el de los hogares): a < 1 µ de lo que paga en double.
+    const paid = L.flowLog.filter((r) => r.category === 'ownersBailout' && r.payer === h.id).reduce((a, r) => a + r.amount, 0);
+    expect(paid).toBeGreaterThan(d0);
+    expect(dep.amount).toBe(d0 - paid);
+    expect(dep.amount).toBeLessThan(0);
+    expect(s.watch?.negativeHouseholdDepositsAtClose).toBe(1);
+    expect(L.stats.negativeHouseholdDeposits).toBe(1);
+    // Evento 24 (solo este hogar, sin bienes): liquidez = depósito < 0 → impuestos = liquidez; el gobierno le paga −depósito
+    // (categoría taxes, del gobierno al hogar), las reservas de su banco suben lo mismo y el depósito queda en 0 exacto.
+    h.consumptionGoods = [];
+    s.populations.capitalFirms = [];
+    s.populations.consumptionFirms = [];
+    s.populations.banks = [];
+    s.populations.households = [h.id];
+    const gov = contractOf(L, contractIds(L, s.government.id, 'assets', 'reserves')[0]!);
+    const res = contractOf(L, contractIds(L, dep.issuer, 'assets', 'reserves')[0]!);
+    const [neg, g0, r0] = [dep.amount, gov.amount, res.amount];
+    const cp24 = beginPeriod(L);
+    taxesEvent(s);
+    expect(assertFlows(L, cp24)).toBeUndefined();
+    expect(dep.amount).toBe(0);
+    expect(gov.amount).toBe(g0 + neg);
+    expect(res.amount).toBe(r0 - neg);
+    expect(h.lags[LAG.TAXES]![1]).toBe(neg / 1e6);
+    expect(h.lags[LAG.NETWEALTH]![1]).toBe(0);
+    expect(s.watch?.negativeTaxes).toBe(1);
+    expect(L.flowLog.filter((r) => r.category === 'taxes').map((r) => [r.payer, r.payee, r.amount])).toEqual([[s.government.id, h.id, -neg]]);
+  });
+
+  it('aporte con el patrimonio del hogar negativo: el aporte da negativo y el hogar cobra (bailoutRefund); con patrimonio 0 la decisión es frágil (operando: el patrimonio)', () => {
+    // Punto 3 de Nico (2026-11-25): el operando de "aporte negativo" es el más cercano a 0 entre la pérdida y el patrimonio del
+    // hogar (relativo a su valor al empezar su parte del reparto). D = min(0,5 × 20, 38,1) = 10: las pérdidas no bajan de
+    // 28,1 (ninguna decisión frágil por ellas).
+    const { s, L, c } = bankruptConsumptionFirm(20);
+    const [hNeg, hZero, hOther] = [s.households[3]!, s.households[4]!, s.households[5]!];
+    const depNeg = firstAsset(L, hNeg.id, 'deposit')!;
+    const depZero = firstAsset(L, hZero.id, 'deposit')!;
+    const depOther = firstAsset(L, hOther.id, 'deposit')!;
+    pay(L, depNeg.id, depOther.id, depNeg.amount + 2_000_000, 'deposits'); // depósito −2, sin bienes: patrimonio −2
+    pay(L, depZero.id, depOther.id, depZero.amount, 'deposits'); // depósito 0, sin bienes: patrimonio 0
+    const rec = new DecisionRecorder();
+    const cp = beginPeriod(L);
+    withDecisions(rec, 20, () => creditInterestsEvent(s));
+    expect(assertFlows(L, cp)).toBeUndefined();
+    expect(assertLedger(L)).toBeUndefined();
+    // El hogar con patrimonio negativo cobra en los dos préstamos (un registro empresa → hogar por préstamo) y su depósito
+    // sube; el de patrimonio 0 no paga ni cobra.
+    const refunds = L.flowLog.filter((r) => r.category === 'ownersBailout' && r.payer === c.id && r.payee === hNeg.id);
+    expect(refunds.length).toBe(2);
+    expect(depNeg.amount).toBe(-2_000_000 + refunds.reduce((a, r) => a + r.amount, 0));
+    expect(depNeg.amount).toBeGreaterThan(-2_000_000);
+    expect(L.flowLog.some((r) => r.category === 'ownersBailout' && (r.payer === hZero.id || r.payee === hZero.id))).toBe(false);
+    expect(depZero.amount).toBe(0);
+    // Decisiones: las del hogar de patrimonio 0 son frágiles (operando 0 con escala 0); ninguna más.
+    const site = rec.log[20]![`${SITE_BANKRUPTCY} aporte negativo`]!;
+    expect(site.fragile).toBe(2);
+    expect(site.examples.map((x) => [x.a, x.distance])).toEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+    const order = s.populations.households;
+    const iNeg = order.indexOf(hNeg.id);
+    expect(site.outcomes.slice(2 * iNeg, 2 * iNeg + 2)).toEqual([1, 1]);
   });
 
   it('quiebra de una empresa de capital con liquidez mayor que la deuda: paga todo y el excedente se borra (writeOff)', () => {
@@ -1832,6 +1904,34 @@ describe('evento 24 (impuestos): casos a mano', () => {
     if (cash === undefined) open(L, 'cash', h.id, s.centralBank.id, 5_000_000, {}, 'deposits');
     else contractOf(L, cash).amount = 5_000_000; // solo para el caso
     expect(() => taxesEvent(s)).toThrow(/rama no portada/);
+  });
+
+  it('hogar con depósito negativo (0,7): impuesto negativo −0,7, el depósito queda en 0; si un depósito negativo no pasa por el evento, error al cerrar', () => {
+    // Depósito de hogar negativo portado (aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 19 y 23).
+    const { s, L, gov, reservesOf } = setup();
+    const [h, other] = [s.households[0]!, s.households[1]!];
+    s.populations.households = [h.id];
+    h.employer = h.employer ?? s.government.id;
+    h.wage = 5; // impuesto calculado 0,9 > 0 ≥ liquidez: paga la liquidez
+    const d = firstAsset(L, h.id, 'deposit')!;
+    pay(L, d.id, firstAsset(L, other.id, 'deposit')!.id, d.amount + 700_000, 'deposits');
+    expect(d.amount).toBe(-700_000);
+    const [g0, r0] = [gov.amount, reservesOf(d.issuer).amount];
+    const cp = beginPeriod(L);
+    taxesEvent(s);
+    expect(assertFlows(L, cp)).toBeUndefined();
+    expect(d.amount).toBe(0);
+    expect(h.lags[LAG.TAXES]![1]).toBe(-0.7);
+    expect(gov.amount).toBe(g0 - 700_000);
+    expect(reservesOf(d.issuer).amount).toBe(r0 + 700_000);
+    expect(s.watch?.negativeTaxes).toBe(1);
+    // Un depósito de hogar negativo de alguien que no está en la población que recorre el gobierno: queda negativo y el
+    // control del cierre del evento 24 lo detecta (en JMAB todos los hogares pagan: no pasa).
+    const t = setup();
+    const [h2, h3] = [t.s.households[0]!, t.s.households[1]!];
+    const d2 = firstAsset(t.L, h2.id, 'deposit')!;
+    pay(t.L, d2.id, firstAsset(t.L, h3.id, 'deposit')!.id, d2.amount + 1, 'deposits');
+    expect(() => taxesEvent(t.s)).toThrow(new RegExp(`hogar ${h2.id} queda negativo \\(-1 µ\\) al cerrar el evento 24`));
   });
 });
 

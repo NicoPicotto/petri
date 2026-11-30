@@ -26,7 +26,7 @@ import { OracleCaianiRng, parseDraws, DecisionRecorder, withDecisions, InputReco
 import { beginPeriod, checkFlows, type Checkpoint } from '../src/caiani/flows';
 import { ChainScales } from './support/chain-scale';
 import { decisionsFile, nanFields, readOracleDecisions } from './support/jmab-decisions';
-import { V3_CHAIN_RHO, chainedAmountTol, compareState, dumpExists, idMaps, readDump, stateFromDump, type CompareResult, type Dump } from './support/jmab-dump';
+import { V3_CHAIN_RHO, chainedAmountTol, compareState, dumpExists, householdDepositBalances, idMaps, readDump, stateFromDump, type CompareResult, type Dump } from './support/jmab-dump';
 import { EVENTS, LAST, afterDump, checkCompare, d1Report, newD1Totals, type D1Totals } from './support/v3-steps';
 
 const V3_TIMEOUT = 300_000;
@@ -250,6 +250,8 @@ describe.each(SELECTED)('V3 que cruza ticks, $run (ticks $from–$to: $why; refe
       rng.tick = tick;
       const rec = recorderOf(tick);
       rec.amountTolerance = chainedAmountTol(step.k);
+      // Rama de JMAB del techo del lote de un depósito de hogar: su saldo al cerrar el evento (inventario-decisiones, sec. H).
+      rec.closeBalance = householdDepositBalances(st, () => dumpOf(afterDump(tick, e)));
       const forcedFrom = rec.forced.length;
       const snap = sc.snapshot();
       const inputs = new InputRecorder();

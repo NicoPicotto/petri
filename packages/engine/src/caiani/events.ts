@@ -1987,7 +1987,7 @@ export function desiredCapacityGrowth(s: CaianiState, c: FirmState): number {
  *   inventario), inventario − cantidad (`CapitalGood.setQuantity` recalcula el valor contable), demanda −
  *   cantidad; inactiva si la demanda o el depósito llegan a 0; el vendedor, inactivo si se queda sin inventario.
  */
-function capitalPurchase(s: CaianiState, c: FirmState, k: FirmState, batch: PaymentBatch): void {
+function capitalPurchase(s: CaianiState, c: FirmState, k: FirmState, batch: PaymentBatch, targetError: Map<number, InputTerm[]> | null): void {
   const L = s.ledger;
   const demand = c.desiredRealCapitalDemand;
   const output = k.capitalGoods[0];
@@ -2012,6 +2012,12 @@ function capitalPurchase(s: CaianiState, c: FirmState, k: FirmState, batch: Paym
   let raised = batch.balance(target);
   /** Cuentas que ya pasaron su saldo entero al destino (error de entrada de los traspasos parciales, abajo). */
   const moved: number[] = [];
+  /** Hubo un traspaso parcial: el destino quedó exactamente en el monto. */
+  let partial = false;
+  // Error de entrada del saldo del destino en este momento del lote (aprobado por Nico el 2026-11-25; antes se anotaba
+  // siempre el δ de su saldo inicial): el δ inicial más lo que le dejaron los pagos anteriores del evento (otra compra de
+  // la misma empresa). Solo con un registrador de entradas (`targetError`); no cambia ningún monto.
+  const accError = targetError ? (targetError.get(target) ?? [{ contract: target, coef: 1 }]) : [];
   for (let i = 0; i < paying.length && lt(`${SITE_REALLOCATE} reunido < monto`, raised, needed, 'amount', undefined, c.id); i++) {
     const id = paying[i]!;
     if (id === target) continue;
@@ -2031,9 +2037,16 @@ function capitalPurchase(s: CaianiState, c: FirmState, k: FirmState, batch: Paym
       // Error de entrada (regla de la sec. 1, aplicada por decisión de Nico, 2026-11-14): un traspaso parcial es lo que
       // falta, monto − (saldo del destino + lo traspasado antes), y depende de esos saldos con coeficiente −1; uno que
       // pasa el saldo entero de la cuenta lo cubre la regla de traspasos enteros del `InputCarry`.
-      if (remAmount > 0) derivedPayment(id, target, [target, ...moved].map((contract) => ({ contract, coef: -1 })));
-      else moved.push(id);
+      if (remAmount > 0) {
+        derivedPayment(id, target, [{ group: [...accError, ...moved.map((contract) => ({ contract, coef: 1 }))], coef: -1 }]);
+        partial = true;
+      } else moved.push(id);
     }
+  }
+  if (targetError) {
+    // Después de un traspaso parcial el destino tiene exactamente el monto (en `double`): su error de entrada es 0. Si no,
+    // el de antes más el δ de las cuentas que le pasaron su saldo entero (la regla de traspasos enteros del `InputCarry`).
+    targetError.set(target, partial ? [] : [...accError, ...moved.map((contract) => ({ contract, coef: 1 }))]);
   }
   // Las decisiones de la compra pasan la empresa: un vuelco por un residuo de JMAB (el depósito que `reallocateLiquidity`
   // deja exactamente en el monto en µ y apenas por debajo en JMAB; tick 133, empresa 8140) es una decisión frágil dada
@@ -2053,6 +2066,7 @@ function capitalPurchase(s: CaianiState, c: FirmState, k: FirmState, batch: Paym
       // solo rama forzada (modo oráculo): inventario-decisiones H (R1: la rama forzada paga hasta el saldo; lo que falta es
       // ≤ 2 µ; en el tick 133 fue 10⁻⁹ µ)
       payment = batch.balance(target);
+      targetError?.set(target, []); // el destino queda en 0
     }
     batch.pay(target, payable.id, payment, 'investment');
     c.capitalGoods.push({
@@ -2099,6 +2113,8 @@ function capitalPurchase(s: CaianiState, c: FirmState, k: FirmState, batch: Paym
 export function capitalMarketSecondStepEvent(s: CaianiState, rng: CaianiRng): SettleReport {
   const buyers = s.populations.consumptionFirms;
   const batch = new PaymentBatch(s.ledger);
+  /** Error de entrada del saldo de cada depósito destino en el lote (solo para las anotaciones; `capitalPurchase`). */
+  const targetError = inputsActive() ? new Map<number, InputTerm[]>() : null;
   rng.shuffle(SITE_BROCHURE_SECOND, 'buyers', buyers, ownId);
   for (const id of buyers) {
     const c = consumptionFirmById(s, id);
@@ -2110,7 +2126,7 @@ export function capitalMarketSecondStepEvent(s: CaianiState, rng: CaianiRng): Se
     for (let i = 0; i < nbSellers && c.desiredRealCapitalDemand > 0 && list.length > 0; i++) {
       const supplier = selectCapitalSupplier(s, c, list, rng);
       computeDesiredInvestment(s, c, supplier);
-      capitalPurchase(s, c, capitalFirmById(s, supplier), batch);
+      capitalPurchase(s, c, capitalFirmById(s, supplier), batch, targetError);
       const at = list.indexOf(supplier);
       if (at >= 0) list.splice(at, 1);
     }
@@ -2299,30 +2315,41 @@ function firmBankruptcy(s: CaianiState, f: FirmState, batch: PaymentBatch, after
       const h = householdById(s, id);
       const target = firstAsset(L, h.id, 'deposit');
       if (!target) throw new Error(`hogar ${h.id} sin depósito (JMAB: NullPointerException)`);
+      /** Patrimonio del hogar al empezar su parte del reparto de esta quiebra (escala del operando del signo, abajo). */
+      let initialWealth: number | undefined;
       loans.forEach((loan, i) => {
-        let amount = (((owners * wealth(h)) / totalWealth) * losses[i]!) / totalLoss;
+        const wh = wealth(h);
+        initialWealth ??= wh;
+        let amount = (((owners * wh) / totalWealth) * losses[i]!) / totalLoss;
         if (totalLoss === 0 && oracleDecisions()) {
           // solo rama forzada (modo oráculo): inventario-decisiones H (B4 forzado: la pérdida total es 0 µ y la de JMAB un
           // residuo; los aportes de JMAB son residuos y los del port, 0; cada "aporte negativo" va por R2)
           amount = 0;
         }
         if (!Number.isFinite(amount)) throw new Error(`${SITE_BANKRUPTCY}: aporte ${amount} del hogar ${h.id} (pérdida total 0: no portado)`);
-        // El signo del aporte es el de pérdida del préstamo / pérdida total (el patrimonio de los hogares es > 0).
-        // Las dos bajan con cada aporte y, por el sobrepago, pueden cruzar el 0 (rareza de JMAB, caiani-referencia.md):
-        // la decisión se mide con la más cercana a 0, relativa a su valor al empezar el reparto. Con una pérdida inicial en
-        // 0 µ, el operando es esa pérdida (aprobado por Nico, 2026-11-16): la distancia 0/0 no elige otro operando.
+        // El signo del aporte es el de patrimonio del hogar × pérdida del préstamo / pérdida total (el patrimonio total de
+        // los hogares es > 0). Las pérdidas bajan con cada aporte y, por el sobrepago, pueden cruzar el 0 (rareza de JMAB,
+        // caiani-referencia.md): la decisión se mide con la más cercana a 0, relativa a su valor al empezar el reparto. Con
+        // una pérdida inicial en 0 µ, el operando es esa pérdida (aprobado por Nico, 2026-11-16): la distancia 0/0 no elige
+        // otro operando. El patrimonio del hogar puede ser negativo dentro del lote (un aporte anterior del mismo evento dejó
+        // su depósito negativo; reglas-caiani.md, sec. 19): entra como tercer candidato, relativo a su valor al empezar su
+        // parte del reparto, y se usa si es el más cercano a 0 (aprobado por Nico, 2026-11-25).
         const ownZero = initialLosses[i] === 0;
         const totalZero = initialTotalLoss === 0;
         const dLoss = ownZero ? 0 : Math.abs(losses[i]!) / initialLosses[i]!;
         const dTotal = totalZero ? 0 : Math.abs(totalLoss) / initialTotalLoss;
         const useOwn = ownZero || (!totalZero && dLoss <= dTotal);
+        const dLosses = useOwn ? dLoss : dTotal;
+        const w0 = Math.abs(initialWealth);
+        const dWealth = w0 === 0 ? 0 : Math.abs(wh) / w0;
+        const useWealth = !ownZero && dWealth < dLosses;
         const refund = record(
           `${SITE_BANKRUPTCY} aporte negativo`,
           amount < 0,
-          useOwn ? losses[i]! : totalLoss,
+          useWealth ? wh : useOwn ? losses[i]! : totalLoss,
           0,
           'fromAmounts',
-          useOwn ? initialLosses[i]! : initialTotalLoss,
+          useWealth ? w0 : useOwn ? initialLosses[i]! : initialTotalLoss,
           h.id,
         );
         if (refund && !(amount < 0)) {
@@ -2342,8 +2369,8 @@ function firmBankruptcy(s: CaianiState, f: FirmState, batch: PaymentBatch, after
           return;
         }
         const micro = amount * MICRO_PER_UNIT;
-        // Sin control del saldo acá: el depósito puede quedar negativo dentro del lote, como en JMAB (aprobado por Nico,
-        // 2026-11-18); el control es al cerrar el evento (`assertHouseholdDepositsNonNegative`).
+        // Sin control del saldo acá: el depósito puede quedar negativo, como en JMAB (dentro del lote, aprobado por Nico el
+        // 2026-11-18; al cerrar el evento, el 2026-11-25: lo deja en 0 el impuesto negativo del evento 24, `taxesEvent`).
         // No se registra como decisión: el reparto entre el préstamo y el sobrepago es continuo (part + sobrepago =
         // aporte), así que un vuelco no cambia nada más allá de la diferencia que lo provoca.
         const part = micro <= room[i]! ? micro : room[i]!;
@@ -2474,19 +2501,19 @@ function payLoanInterests(s: CaianiState, f: FirmState, batch: PaymentBatch, aft
 }
 
 /**
- * Control al cerrar los eventos 20 y 21 (aprobado por Nico, 2026-11-18; reglas-caiani.md, sec. 19): el aporte de los
- * dueños puede dejar el depósito de un hogar negativo dentro del lote (como en JMAB, donde se recupera en el mismo evento
- * 21 con el salario o el seguro), pero si al cerrar el evento sigue negativo es una rama que no se vio en el base: error
- * explícito. Solo lee el lote.
+ * Vigilancia al cerrar los eventos 20 y 21 (depósito de hogar negativo portado, aprobado por Nico el 2026-11-25;
+ * reglas-caiani.md, sec. 19; antes, del 2026-11-18, era un error explícito): cuenta los depósitos de hogares que quedan
+ * negativos después del cierre del lote (`watch.negativeHouseholdDepositsAtClose`). Como en JMAB, siguen así hasta el
+ * evento 24, que los deja en 0 (`taxesEvent`). Solo lee el ledger.
  */
-function assertHouseholdDepositsNonNegative(s: CaianiState, batch: PaymentBatch, event: number): void {
+function watchHouseholdDepositsAtClose(s: CaianiState): void {
+  let n = 0;
   for (const h of s.households) {
-    for (const id of contractIds(s.ledger, h.id, 'assets', 'deposit')) {
-      const b = batch.balance(id);
-      if (b < 0) {
-        throw new Error(`${SITE_BANKRUPTCY}: el depósito del hogar ${h.id} queda negativo (${b} µ) al cerrar el evento ${event} (JMAB lo deja negativo; no visto en el base: no portado, reglas-caiani.md, sec. 19)`);
-      }
-    }
+    for (const id of contractIds(s.ledger, h.id, 'assets', 'deposit')) if (contractOf(s.ledger, id).amount < 0) n++;
+  }
+  if (n > 0) {
+    const w = (s.watch ??= {});
+    w.negativeHouseholdDepositsAtClose = (w.negativeHouseholdDepositsAtClose ?? 0) + n;
   }
 }
 
@@ -2500,9 +2527,9 @@ export function creditInterestsEvent(s: CaianiState): SettleReport {
   const batch = new PaymentBatch(s.ledger);
   const after: AfterSettle = [];
   for (const f of [...s.consumptionFirms, ...s.capitalFirms]) payLoanInterests(s, f, batch, after);
-  assertHouseholdDepositsNonNegative(s, batch, 20);
   const report = batch.settle();
   for (const fn of after) fn();
+  watchHouseholdDepositsAtClose(s);
   return report;
 }
 
@@ -2633,9 +2660,9 @@ export function wagePaymentEvent(s: CaianiState, rng: CaianiRng): SettleReport {
   for (const f of s.consumptionFirms) payFirmWages(s, f, SITE_PAY_WAGES_CONSUMPTION, batch, after, rng);
   for (const f of s.capitalFirms) payFirmWages(s, f, SITE_PAY_WAGES_CAPITAL, batch, after, rng);
   payGovernmentWagesAndDole(s, batch, rng);
-  assertHouseholdDepositsNonNegative(s, batch, 21);
   const report = batch.settle();
   for (const fn of after) fn();
+  watchHouseholdDepositsAtClose(s);
   return report;
 }
 
@@ -2925,9 +2952,15 @@ function bankNetWealth(s: CaianiState, b: BankState, batch: PaymentBatch): { nw:
  * (`IncomeWealthTaxStrategy`, el mismo cálculo del evento 17), con tope en efectivo + depósito; `LAG_TAXES`; el depósito
  * paga a la cuenta del gobierno (las reservas de su banco bajan lo mismo); `LAG_NETWEALTH` = patrimonio después del pago;
  * `dividendsReceived` = 0. El monto con tope se lleva en µ (el tope es el saldo, entero).
+ * **Impuesto negativo** (depósito de hogar negativo portado, aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 19 y
+ * 23): con el depósito negativo (lo dejó así un aporte de los dueños en el evento 20 o 21) y sin efectivo, la liquidez es
+ * negativa y JMAB hace impuestos = min(impuestos ≥ 0, liquidez) = liquidez: `LAG_TAXES` negativo, las reservas del banco
+ * del hogar suben, la cuenta del gobierno baja y el depósito queda en 0 (`deposit.setValue(depValue − taxes)`). En el
+ * port, un pago del gobierno al depósito por −liquidez µ en la categoría `taxes` (en la matriz de flujos, el impuesto con
+ * signo negativo, como JMAB; decisión 1 de Nico), contado en `watch.negativeTaxes`.
  * **Rama no portada:** si el depósito no alcanza (solo puede pasar con efectivo > 0), JMAB pasa efectivo al depósito y
  * lo deja negativo (`deposit.setValue(depValue − taxes)` con el valor viejo; ledger-contratos.md, sec. 4, "Para P3").
- * Nadie tiene efectivo en la corrida base: error explícito (propuesta pendiente de aprobación).
+ * Nadie tiene efectivo en la corrida base: error explícito (aprobado por Nico, 2026-11-13).
  */
 function payHouseholdTaxes(s: CaianiState, h: HouseholdState, account: number, batch: PaymentBatch): void {
   const L = s.ledger;
@@ -2944,7 +2977,7 @@ function payHouseholdTaxes(s: CaianiState, h: HouseholdState, account: number, b
   // Entradas en µ: con tope, el saldo (depósito y efectivo); si no, intereses y dividendos × alícuota del ingreso
   // (la del patrimonio no está anotada: es 0 en el XML; con otra, error).
   let terms: InputTerm[] = [];
-  if (inputsActive() && paid > 0) {
+  if (inputsActive() && paid !== 0) {
     if (capped) {
       terms = [{ contract: deposit, coef: 1 }];
       if (cash !== undefined) terms.push({ contract: cash, coef: 1 });
@@ -2961,6 +2994,13 @@ function payHouseholdTaxes(s: CaianiState, h: HouseholdState, account: number, b
   if (paid > 0) {
     batch.pay(deposit, account, paid, 'taxes');
     derivedPayment(deposit, account, terms);
+  } else if (paid < 0) {
+    // Impuesto negativo: el gobierno paga −liquidez µ (un entero: el saldo del depósito) y el depósito queda en 0. Error de
+    // entrada: el del saldo, con el signo cambiado (el pago es −saldo).
+    batch.pay(account, deposit, -paid, 'taxes');
+    derivedPayment(account, deposit, [{ group: terms, coef: -1 }]);
+    const w = (s.watch ??= {});
+    w.negativeTaxes = (w.negativeTaxes ?? 0) + 1;
   }
   setLag(h.lags, LAG.NETWEALTH, s.round, householdNetWealth(s, h, (c) => batch.balance(c)));
   h.dividendsReceived = 0;
@@ -2982,7 +3022,16 @@ export function taxesEvent(s: CaianiState): SettleReport {
   for (const id of s.populations.consumptionFirms) payFirmTaxes(s, consumptionFirmById(s, id), true, account, batch);
   for (const id of s.populations.banks) payBankTaxes(s, bankById(s, id), account, batch);
   for (const id of s.populations.households) payHouseholdTaxes(s, householdById(s, id), account, batch);
-  return batch.settle();
+  const report = batch.settle();
+  // Control al cerrar el evento 24 (aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 19): JMAB deja en 0 todo depósito
+  // de hogar negativo (impuesto negativo), así que ninguno pasa al tick siguiente. Si queda alguno, error explícito.
+  for (const h of s.households) {
+    for (const id of contractIds(L, h.id, 'assets', 'deposit')) {
+      const b = contractOf(L, id).amount;
+      if (b < 0) throw new Error(`Households.payTaxes: el depósito ${id} del hogar ${h.id} queda negativo (${b} µ) al cerrar el evento 24 (JMAB lo deja en 0; reglas-caiani.md, sec. 19)`);
+    }
+  }
+  return report;
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -381,11 +381,36 @@ describe('depósito fuera de la lista del banco (FirmBankruptcyFireSales; reglas
 });
 
 describe('signos y atomicidad', () => {
-  it('un pago que dejaría un depósito negativo tira error y no modifica nada', () => {
+  it('un pago que dejaría negativo el depósito de una empresa tira error y no modifica nada', () => {
     const w = world();
+    pay(w.L, w.hDep, w.fDep1, 100, 'consumption');
     const before = JSON.stringify(w.L);
-    expect(() => pay(w.L, w.hDep, w.fDep1, 301, 'consumption')).toThrow(/solo las reservas/);
+    expect(() => pay(w.L, w.fDep1, w.hDep, 101, 'wages')).toThrow(/solo las reservas y los depósitos de hogares/);
     expect(JSON.stringify(w.L)).toBe(before);
+  });
+
+  it('el depósito de un hogar puede quedar negativo (reglas-caiani.md, sec. 19): se cuenta el paso de ≥ 0 a < 0, sin el campo si no pasa', () => {
+    const w = world();
+    // Sin casos, `stats` no tiene el campo (el estado de una corrida sin la rama no cambia, ni su hash).
+    pay(w.L, w.hDep, w.fDep1, 300, 'consumption');
+    expect(amt(w.L, w.hDep)).toBe(0);
+    expect('negativeHouseholdDeposits' in w.L.stats).toBe(false);
+    // Operación suelta: 0 → −7.
+    pay(w.L, w.hDep, w.fDep1, 7, 'ownersBailout');
+    expect(amt(w.L, w.hDep)).toBe(-7);
+    expect(w.L.stats.negativeHouseholdDeposits).toBe(1);
+    // Sigue negativo: no se vuelve a contar. El impuesto negativo (el gobierno paga) lo deja en 0.
+    pay(w.L, w.hDep, w.fDep1, 3, 'ownersBailout');
+    expect(amt(w.L, w.hDep)).toBe(-10);
+    expect(w.L.stats.negativeHouseholdDeposits).toBe(1);
+    pay(w.L, w.govAcc, w.hDep, 10, 'taxes');
+    // El hogar y la empresa están en el mismo banco: solo el pago del gobierno mueve reservas (+10 al banco del hogar).
+    expect([amt(w.L, w.hDep), amt(w.L, w.res1), amt(w.L, w.govAcc)]).toEqual([0, 1010, 4990]);
+    // El patrimonio del hogar negativo y el ledger sigue SFC (el depósito sigue siendo pasivo del banco, con signo).
+    pay(w.L, w.hDep, w.fDep1, 4, 'ownersBailout');
+    expect(netFinancialWorth(w.L, w.h)).toBe(-4);
+    expect(w.L.stats.negativeHouseholdDeposits).toBe(2);
+    expectConsistent(w.L, w.cp);
   });
 
   it('tenedor o emisor no permitido', () => {

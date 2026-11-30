@@ -21,14 +21,20 @@
  * cancelados, así que quedan a < 2 µ. La cuenta del gobierno es una cuenta más, con el BC como "banco". Un
  * monto que ya es entero queda exacto. **Techo sobre el neto** (decisión de Nico, 2026-11-13): ninguna cuenta
  * que no sea de reservas paga en neto más que su saldo al empezar el lote, así que si su saldo final en
- * `double` es ≥ 0, el redondeado también, y si es 0 exacto, queda en 0 exacto.
+ * `double` es ≥ 0, el redondeado también, y si es 0 exacto, queda en 0 exacto. **Salvo el depósito de un hogar
+ * cuyo neto en `double` ya supera su saldo** (aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 19): ahí
+ * el techo se saca y el depósito queda negativo, como en JMAB.
  *
  * Determinismo: el flujo se calcula con Dinic, recorriendo las aristas en orden de inserción (el de los
  * pagos), sin azar ni `Map` iterados por claves no enteras. Solo las cuatro operaciones, `floor` y `ceil`.
  */
 
-import { agentOf, applyPaymentArrays, contractIds, contractOf, emitPaymentRecords, PaymentLegBuffer, type ContractId, type FlowCategory, type Ledger, type PaymentKind } from './ledger';
+import { householdCeiling } from './decisions';
+import { agentOf, applyPaymentArrays, contractIds, contractOf, emitPaymentRecords, householdDepositMayBeNegative, PaymentLegBuffer, type ContractId, type FlowCategory, type Ledger, type PaymentKind } from './ledger';
 import type { Micro } from './money';
+
+/** Lugar de la decisión del techo del lote de un depósito de hogar (inventario-decisiones.md, sec. A y H). */
+export const SITE_HOUSEHOLD_CEILING = 'PaymentBatch.settle neto del hogar > saldo';
 
 /** 2⁵² (literal: el motor no usa `**`; principio 4). Cota de los totales de `paySplit` (garantía en reglas-caiani.md, sec. 1). */
 const TWO_POW_52 = 4_503_599_627_370_496;
@@ -285,9 +291,22 @@ export class PaymentBatch {
     // Techo de lo que paga en neto (pagado − cobrado) cada cuenta que no es de reservas (las reservas pueden
     // quedar negativas): su saldo al empezar el lote. Para una cuenta que solo paga es el techo de lo pagado.
     // Un préstamo que "paga" (la devolución de un aporte) sube: no tiene techo de ese lado.
-    const payerCap = (acc: number): number | undefined => {
+    // Depósito de hogar (aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 1 y 19): el techo se mantiene si lo pagado
+    // en neto en `double` (`net`, la suma de `controlledRound`) no supera el saldo, y se saca si lo supera (JMAB lo deja
+    // negativo: aporte de los dueños, eventos 20 y 21). Así el redondeo no cambia el signo donde el `double` queda ≥ 0. Es
+    // una decisión frágil (inventario-decisiones.md, sec. H): en modo oráculo, la rama de JMAB.
+    const payerCap = (acc: number, net: number): number | undefined => {
       const c = contractOf(L, acc);
-      return c.kind === 'reserves' || c.kind === 'loan' ? undefined : c.amount;
+      if (c.kind === 'reserves' || c.kind === 'loan') return undefined;
+      if (householdDepositMayBeNegative(L, c)) {
+        if (householdCeiling(SITE_HOUSEHOLD_CEILING, net, c.amount, acc, c.holder)) return undefined;
+        if (net > c.amount && Math.floor(net) > c.amount) {
+          // solo rama forzada (modo oráculo): inventario-decisiones H (R3: JMAB queda ≥ 0 y el neto del port supera el saldo
+          // en ≥ 1 µ; con el techo no hay redondeo factible)
+          throw new Error(`${SITE_HOUSEHOLD_CEILING}: rama forzada no portada (depósito ${acc}: neto ${net} µ, saldo ${c.amount} µ; inventario-decisiones H, R3)`);
+        }
+      }
+      return c.amount;
     };
     // Techo de los préstamos que bajan: su saldo (un préstamo no puede quedar negativo). Si además sube en el lote
     // (devolución de un aporte), el techo es de lo que baja en neto (`controlledRound`).
@@ -349,8 +368,9 @@ export const RELAXED_EPSILON = 1e-3;
 /**
  * Redondeo controlado de los montos `x` (en µ, `double` ≥ 0): enteros mᵢ ∈ {⌊xᵢ⌋, ⌈xᵢ⌉} tales que la suma
  * de cada grupo de cada familia (cuenta que paga ⊂ banco de la que paga; cuenta que cobra ⊂ banco de la que
- * cobra) quede en {⌊s⌋, ⌈s⌉}, con s la suma en `double` de sus xᵢ (en el orden de los pagos). `cap(cuenta)`
- * agrega un techo entero a lo que paga en neto una cuenta (su saldo), y `receiverCap(cuenta)`, a lo que cobra
+ * cobra) quede en {⌊s⌋, ⌈s⌉}, con s la suma en `double` de sus xᵢ (en el orden de los pagos). `cap(cuenta, neto)`
+ * agrega un techo entero a lo que paga en neto una cuenta (su saldo; recibe lo pagado en neto en `double` y se llama una
+ * vez por cuenta), y `receiverCap(cuenta)`, a lo que cobra
  * en neto una cuenta (el saldo de un préstamo que baja; si además "paga", lo que baja en neto).
  *
  * **Cuentas que cobran y pagan** (la misma clave en `fromAcc` y en `toAcc`, en el mismo banco): en vez de lo
@@ -365,7 +385,7 @@ export const RELAXED_EPSILON = 1e-3;
 export function controlledRound(
   x: readonly number[],
   g: PaymentGroups,
-  cap: (account: number) => number | undefined = () => undefined,
+  cap: (account: number, net: number) => number | undefined = () => undefined,
   receiverCap: (account: number) => number | undefined = () => undefined,
 ): ControlledRounding {
   const n = x.length;
@@ -436,6 +456,9 @@ export function controlledRound(
     tPB[b] = (tPB[b] as number) - r;
     tQB[bankOfQA[j] as number] = (tQB[bankOfQA[j] as number] as number) - r;
   });
+  // Techo de cada cuenta que paga, una vez (el de un depósito de hogar depende del neto en `double` y registra una
+  // decisión: no se repite en el reintento con las cotas relajadas). En el orden de las cuentas que pagan.
+  const caps = tPA.map((s, k) => cap(PA.key[k] as number, s));
 
   const attempt = (eps: number): number[] | null => {
     const lo = (s: number) => Math.floor(s - eps);
@@ -453,7 +476,7 @@ export function controlledRound(
     const net = new LowerBoundNetwork(nodes, maxEdges);
     tPB.forEach((s, k) => net.edge(0, oPB + k, lo(s), hi(s)));
     tPA.forEach((s, k) => {
-      const c = cap(PA.key[k] as number);
+      const c = caps[k];
       // Cuenta mixta con techo del lado que cobra (un préstamo que baja con aportes y sube con devoluciones): lo
       // que baja en neto (R − P) no supera su saldo, o sea P − R ≥ −techo.
       const rc = (mixedQA[k] as number) >= 0 ? receiverCap(PA.key[k] as number) : undefined;

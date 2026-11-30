@@ -384,6 +384,13 @@ export interface Watch {
    */
   negativeHouseholdDeposits?: number;
   minHouseholdDeposit?: number;
+  /**
+   * Depósito de hogar negativo portado (aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 19): depósitos de hogares
+   * negativos al cerrar los eventos 20 y 21 (después del cierre del lote; uno que sigue negativo en los dos cuenta dos
+   * veces), y hogares con impuesto negativo en el evento 24 (el que los deja en 0).
+   */
+  negativeHouseholdDepositsAtClose?: number;
+  negativeTaxes?: number;
 }
 
 /** Contadores de adaptaciones por corrida (ver `CaianiState.adaptations`). */

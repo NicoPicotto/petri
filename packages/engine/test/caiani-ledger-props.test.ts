@@ -100,10 +100,12 @@ describe('ledger: propiedades con operaciones al azar', () => {
             } else if (op === 4) {
               // Interés de depósitos capitalizado.
               const dep = firstAsset(L, rng.pick([...w.households, ...w.firms]), 'deposit');
-              if (dep) credit(L, dep.id, Math.round(dep.rate * dep.amount), 'depositInterest');
+              // En el modelo los intereses (evento 8) nunca encuentran un depósito de hogar negativo: el evento 24 los deja en 0.
+              if (dep && dep.amount >= 0) credit(L, dep.id, Math.round(dep.rate * dep.amount), 'depositInterest');
             } else if (op === 5 && from !== undefined) {
               const c = contractOf(L, from);
-              if (c.kind !== 'reserves') writeDown(L, from, rng.nextInt(c.amount + 2)); // a veces de más
+              // A veces de más. Un depósito de hogar puede estar negativo (reglas-caiani.md, sec. 19): sin quita.
+              if (c.kind !== 'reserves' && c.amount >= 0) writeDown(L, from, rng.nextInt(c.amount + 2));
             } else if (op === 6) {
               // Adelanto del BC a un banco.
               const b = rng.pick(w.banks);
@@ -129,6 +131,14 @@ describe('ledger: propiedades con operaciones al azar', () => {
         }
         // Rescate de los bonos que vencen este tick (Government.payInterests) y limpieza de todos.
         const govAcc = firstAsset(L, w.gov, 'reserves')!.id;
+        // Los depósitos de hogares que quedaron negativos (los pagos al azar pueden sobregirarlos, como el aporte de los
+        // dueños en el modelo) vuelven a 0 con un impuesto negativo, como en el evento 24 (reglas-caiani.md, sec. 23).
+        for (const h of w.households) {
+          for (const id of contractIds(L, h, 'assets', 'deposit')) {
+            const c = contractOf(L, id);
+            if (c.amount < 0) pay(L, govAcc, id, -c.amount, 'taxes');
+          }
+        }
         for (const b of w.banks) {
           for (const id of [...contractIds(L, b, 'assets', 'bond')]) {
             const bond = contractOf(L, id);
@@ -146,6 +156,7 @@ describe('ledger: propiedades con operaciones al azar', () => {
         }
         for (const a of L.agents) cleanup(L, a.id);
         expect(checkLedger(L)).toEqual([]);
+        for (const key of Object.keys(L.contracts)) expect(L.contracts[Number(key)]!.amount < 0 && L.contracts[Number(key)]!.kind === 'deposit').toBe(false);
         expect(checkFlows(L, cp)).toEqual([]);
       }
     }

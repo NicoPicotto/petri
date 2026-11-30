@@ -14,6 +14,11 @@
  *
  * Enmienda 3 de V5 (2026-11-24): run.log anota "primer rescate con ratios no finitos en el tick T" la primera vez que el
  * contador `bailoutNonFiniteRatios` deja de ser 0 (después del evento 28 de ese tick). Solo lectura.
+ *
+ * Corte del criterio en γ1 = 0 (propuesta aprobada por Nico el 2026-11-29; plan-port-caiani.md, sec. 4): con
+ * STOP_AT_EVENT=1, la réplica termina en el trimestre del evento T. El tick T corre completo (reportes escritos), run.log
+ * anota "corte del criterio (enmienda 3): la réplica termina en el trimestre del evento (T)" y la réplica cierra normal
+ * (hash del estado en T, contadores, DONE). No es un error. Sin evento corre los TICKS trimestres. No toca el motor.
  */
 import { it } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -31,6 +36,7 @@ const TICKS = Number(process.env.TICKS ?? 400);
 const OUT = process.env.OUT ?? fileURLToPath(new URL('../p0/runs/port-v4/', import.meta.url));
 const SRC = fileURLToPath(new URL('../../packages/engine/src/', import.meta.url));
 const V5_SCENARIO = process.env.V5_SCENARIO;
+const STOP_AT_EVENT = process.env.STOP_AT_EVENT === '1';
 const V5_CHANGES: Record<string, number> | undefined = V5_SCENARIO
   ? JSON.parse(execFileSync('python3', ['-I', fileURLToPath(new URL('./v5_scenario.py', import.meta.url)), '--port', V5_SCENARIO], { encoding: 'utf8' }))
   : undefined;
@@ -65,7 +71,8 @@ it('réplica de V4 del port', async () => {
     log,
     `semilla ${SEED}, ${TICKS} trimestres, inicio ${new Date().toISOString()}\ncommit ${git('git rev-parse HEAD')}` +
       `${git('git status --porcelain .') ? ' (con cambios sin commitear en src/)' : ''}\nhash del motor ${engineHash()}\n` +
-      (V5_SCENARIO ? `escenario V5 ${V5_SCENARIO}: ${JSON.stringify(V5_CHANGES)}\n` : ''),
+      (V5_SCENARIO ? `escenario V5 ${V5_SCENARIO}: ${JSON.stringify(V5_CHANGES)}\n` : '') +
+      (STOP_AT_EVENT ? 'corte del criterio en el trimestre del evento (STOP_AT_EVENT)\n' : ''),
   );
   const series = ['unemployment', 'cAvPrice', 'kAvPrice', 'hhAvNetIncome', 'cFirmsRealSales', 'cFirmsRealInvestment', 'aggCFBS', 'aggBBS', 'banksCapitalRatio'];
   for (const name of series) writeFileSync(join(data, `${name}1.csv`), '');
@@ -112,6 +119,10 @@ it('réplica de V4 del port', async () => {
     appendFileSync(join(data, 'banksCapitalRatio1.csv'), row(ratios));
     if (t % 25 === 0 || t === TICKS) {
       appendFileSync(log, `tick ${t}: ${((performance.now() - a) / 1000).toFixed(1)} s, acumulado ${((performance.now() - t0) / 60000).toFixed(1)} min, desempleo ${(100 * r.unemployment).toFixed(2)}%\n`);
+    }
+    if (STOP_AT_EVENT && nonFiniteBailoutTick === t) {
+      appendFileSync(log, `corte del criterio (enmienda 3): la réplica termina en el trimestre del evento (${t})\n`);
+      break;
     }
     // Cede una macrotarea por tick (evita el "Timeout calling onTaskUpdate" de vitest; reglas-caiani.md, sec. 1).
     await new Promise<void>((resolve) => setImmediate(resolve));

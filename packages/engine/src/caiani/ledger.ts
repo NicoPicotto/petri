@@ -76,7 +76,10 @@ export interface Contract {
   kind: ContractKind;
   holder: AgentId;
   issuer: AgentId;
-  /** Saldo en µ. ≥ 0 salvo las reservas, que pueden quedar negativas durante el tick (sec. 2.4). */
+  /**
+   * Saldo en µ. ≥ 0 salvo las reservas, que pueden quedar negativas durante el tick (sec. 2.4), y el depósito de un hogar,
+   * que puede quedar negativo entre los eventos 20 y 24 (`householdDepositMayBeNegative`; reglas-caiani.md, sec. 19).
+   */
   amount: Micro;
   /** Edad en ticks. Solo cambia para préstamos, bonos y adelantos (los demás no tienen `update`). */
   age: number;
@@ -172,6 +175,29 @@ export interface LedgerStats {
    * base no debería pasar: los préstamos iniciales cierran en cero (verificado en P2, inicializacion.md).
    */
   writtenOffAtExpiry: number;
+  /**
+   * Veces que una operación (o un lote de pagos, por su variación neta) llevó el depósito de un hogar de ≥ 0 a < 0
+   * (depósito de hogar negativo portado, aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 19). Se crea la primera
+   * vez que pasa: ausente si no pasó (el estado de una corrida sin casos no cambia, ni su hash).
+   */
+  negativeHouseholdDeposits?: number;
+}
+
+/**
+ * El depósito de un hogar puede quedar negativo (aprobado por Nico el 2026-11-25; reglas-caiani.md, sec. 19): JMAB resta el
+ * aporte de los dueños de una quiebra sin chequear el saldo (`FirmBankruptcyFireSales` 155–176, eventos 20 y 21) y lo deja
+ * en 0 con el impuesto negativo del evento 24 (`Households.payTaxes` 309–331). El control de que ninguno pasa del evento
+ * 24 está en `taxesEvent` (events.ts).
+ */
+export function householdDepositMayBeNegative(ledger: Ledger, c: Contract): boolean {
+  return c.kind === 'deposit' && agentOf(ledger, c.holder).sector === 'household';
+}
+
+/** Cuenta en `stats` un depósito de hogar que pasa de ≥ 0 a < 0 (ver `LedgerStats.negativeHouseholdDeposits`). */
+function noteHouseholdDeposit(ledger: Ledger, c: Contract, before: Micro): void {
+  if (before >= 0 && c.amount < 0 && householdDepositMayBeNegative(ledger, c)) {
+    ledger.stats.negativeHouseholdDeposits = (ledger.stats.negativeHouseholdDeposits ?? 0) + 1;
+  }
 }
 
 export interface Ledger {
@@ -281,10 +307,10 @@ function checkLegs(ledger: Ledger, merged: readonly Leg[], category: FlowCategor
     const c = contractOf(ledger, id);
     const after = c.amount + d;
     assertMicro(after, `saldo del contrato ${id}`);
-    if (after < 0 && c.kind !== 'reserves') {
+    if (after < 0 && c.kind !== 'reserves' && !householdDepositMayBeNegative(ledger, c)) {
       throw new Error(
         `ledger: el ${c.kind} ${id} (tenedor ${c.holder}, emisor ${c.issuer}) quedaría en ${after} µ ` +
-          `con "${category}"; solo las reservas pueden quedar negativas (ledger-contratos.md, sec. 2.4)`,
+          `con "${category}"; solo las reservas y los depósitos de hogares pueden quedar negativos (ledger-contratos.md, sec. 2.4)`,
       );
     }
   }
@@ -301,7 +327,9 @@ function applyLegs(
 ): void {
   const merged = mergeLegs(legs);
   checkLegs(ledger, merged, category);
+  const before = merged.map(([id]) => contractOf(ledger, id).amount);
   commitLegs(ledger, merged, category, payer, payee, amount);
+  merged.forEach(([id], k) => noteHouseholdDeposit(ledger, contractOf(ledger, id), before[k]!));
 }
 
 /** Aplica patas ya validadas y registra el flujo. */
@@ -752,6 +780,9 @@ export function applyPaymentArrays(ledger: Ledger, p: IntegerPaymentArrays): voi
     }
   }
   checkLegs(ledger, netIds.map((id, j) => [id, netVals[j]!] as Leg), 'lote de pagos');
+  // Depósitos de hogares que el lote deja negativos, por su variación neta (los saldos intermedios del registro no cuentan:
+  // una cuenta que cobra y paga puede pasar por −1 µ en el medio; reglas-caiani.md, sec. 1).
+  const before = netIds.map((id) => contractOf(ledger, id).amount);
   for (let i = 0; i < n; i++) {
     const amount = p.amount[i]!;
     if (amount === 0) continue;
@@ -772,6 +803,7 @@ export function applyPaymentArrays(ledger: Ledger, p: IntegerPaymentArrays): voi
       commitMerged(ledger, contracts, deltas, buf.recCategory[r]!, buf.recPayer[r]!, buf.recPayee[r]!, amount);
     }
   }
+  netIds.forEach((id, j) => noteHouseholdDeposit(ledger, contractOf(ledger, id), before[j]!));
 }
 
 /**
@@ -1036,8 +1068,12 @@ export function checkLedger(ledger: Ledger): string[] {
       errors.push(`contrato ${c.id}: fuera de la lista del emisor y tampoco en la del tenedor`);
     }
     if (!Number.isSafeInteger(c.amount)) errors.push(`contrato ${c.id}: saldo no entero ${c.amount}`);
-    if (c.amount < 0 && c.kind !== 'reserves') errors.push(`contrato ${c.id} (${c.kind}): saldo negativo ${c.amount}`);
     const h = ledger.agents[c.holder];
+    // Depósito de hogar negativo: permitido entre los eventos 20 y 24 (reglas-caiani.md, sec. 19; el control de que no pasa
+    // del evento 24 está en `taxesEvent`).
+    if (c.amount < 0 && c.kind !== 'reserves' && !(c.kind === 'deposit' && h?.sector === 'household')) {
+      errors.push(`contrato ${c.id} (${c.kind}): saldo negativo ${c.amount}`);
+    }
     const i = ledger.agents[c.issuer];
     if (!h || !i) {
       errors.push(`contrato ${c.id}: tenedor o emisor inexistente`);
