@@ -18,6 +18,7 @@
 
 import {
   FLOW_CATEGORIES,
+  ALL_MOVEMENT_CELLS,
   MOVEMENT_CELLS,
   SECTORS,
   agentOf,
@@ -37,7 +38,8 @@ export interface Checkpoint {
 }
 
 export function stockCells(ledger: Ledger): Micro[] {
-  const cells = new Array<number>(MOVEMENT_CELLS).fill(0);
+  // Todas las celdas, también las de los tipos de extensión (el chequeo no es parte del estado).
+  const cells = new Array<number>(ALL_MOVEMENT_CELLS).fill(0);
   for (const key in ledger.contracts) {
     const c = ledger.contracts[key]!;
     const cell = movementIndex(c.kind, agentOf(ledger, c.holder).sector, agentOf(ledger, c.issuer).sector);
@@ -91,11 +93,12 @@ export function checkFlows(ledger: Ledger, cp: Checkpoint): string[] {
 
   // 2. Stocks contra flujos.
   const now = stockCells(ledger);
-  for (let k = 0; k < MOVEMENT_CELLS; k++) {
-    const delta = (now[k] as number) - (cp.stocks[k] as number);
-    if (delta !== ledger.movements[k]) {
+  for (let k = 0; k < ALL_MOVEMENT_CELLS; k++) {
+    const delta = (now[k] as number) - (cp.stocks[k] ?? 0);
+    const moved = ledger.movements[k] ?? 0; // las celdas de extensión existen recién cuando un flujo las toca
+    if (delta !== moved) {
       const kind = Math.floor(k / (SECTORS.length * SECTORS.length));
-      errors.push(`stock (celda ${k}, tipo ${kind}): variación ${delta} µ, flujos registrados ${ledger.movements[k]} µ`);
+      errors.push(`stock (celda ${k}, tipo ${kind}): variación ${delta} µ, flujos registrados ${moved} µ`);
     }
   }
 

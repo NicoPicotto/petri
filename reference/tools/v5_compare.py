@@ -117,7 +117,8 @@ def port_replica(run):
     done = os.path.exists(os.path.join(run, "DONE"))
     m = EVENT_RE.search(log)
     adapt = ADAPT_RE.findall(log)
-    count = json.loads(adapt[-1]).get("bailoutNonFiniteRatios", 0) if adapt else 0
+    # Claves con la unidad entre paréntesis desde el 2026-12-02 (port-v4.test.ts, COUNTER_UNITS): se le saca.
+    count = {k.split(" (")[0]: v for k, v in json.loads(adapt[-1]).items()}.get("bailoutNonFiniteRatios", 0) if adapt else 0
     if m:
         r["event"] = int(m.group(1))
     elif count > 0:

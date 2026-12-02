@@ -2393,6 +2393,86 @@ describe('evento 29 (emisión de bonos): casos a mano', () => {
     expect(b.s.government.bondOffer?.quantity).toBe(7);
   });
 
+  it('extensión F-b (adelanto del BC al Tesoro): 1.700 empleados públicos, umbral 1.360, masa salarial 85.000,000007 → E = round(85.000,000007 × 340 / 1.700) = 17.000,000001; la cuenta pasa de −100.000 a −82.999,999999 y se emiten 83.000 bonos; un solo contrato acumulado', () => {
+    const { s, L, account } = setup(-100_000_000_000, 0);
+    s.rules = { ...s.rules, treasuryAdvanceLaborThreshold: 1360 };
+    s.government.employees = Array.from({ length: 1700 }, (_, k) => k); // solo cuenta el largo
+    s.government.wageBill = 85_000_000_007;
+    const cb = s.centralBank.id;
+    const g = s.government.id;
+    const nwG = netFinancialWorth(L, g);
+    const nwCB = netFinancialWorth(L, cb);
+    const cp = beginPeriod(L);
+    bondSupplyEvent(s);
+    expect(assertFlows(L, cp)).toBeUndefined();
+    expect(assertLedger(L)).toBeUndefined();
+    expect(account.amount).toBe(-82_999_999_999);
+    expect(s.government.bondOffer?.quantity).toBe(83_000);
+    const ids = contractIds(L, cb, 'assets', 'treasuryAdvance');
+    expect(ids).toHaveLength(1);
+    expect(contractIds(L, g, 'liabilities', 'treasuryAdvance')).toEqual(ids);
+    const adv = contractOf(L, ids[0]!);
+    expect(adv).toMatchObject({ kind: 'treasuryAdvance', holder: cb, issuer: g, amount: 17_000_000_001, rate: 0 });
+    // financiero: ningún patrimonio cambia
+    expect(netFinancialWorth(L, g)).toBe(nwG);
+    expect(netFinancialWorth(L, cb)).toBe(nwCB);
+    expect(L.flowLog.filter((f) => f.category === 'treasuryAdvances').map((f) => f.amount)).toEqual([17_000_000_001, 17_000_000_001]);
+    // el evento 0 no le calcula interés (no es un `advance` de los bancos)
+    expect(contractIds(L, cb, 'assets', 'advance').includes(adv.id)).toBe(false);
+    // otro tick: se acumula en el mismo contrato
+    s.government.bondOffer = null;
+    const cp2 = beginPeriod(L);
+    bondSupplyEvent(s);
+    expect(assertFlows(L, cp2)).toBeUndefined();
+    expect(contractIds(L, cb, 'assets', 'treasuryAdvance')).toHaveLength(1);
+    expect(adv.amount).toBe(34_000_000_002);
+  });
+
+  it('extensión F-b: sin la perilla, o con los empleados públicos en el umbral o por debajo, no hay adelanto y el ledger queda como el del base (listas y celdas de movimientos sin el tipo nuevo)', () => {
+    for (const rules of [undefined, 1700, 1800]) {
+      const { s, L, account } = setup(-7_000_000, 0);
+      if (rules !== undefined) s.rules = { ...s.rules, treasuryAdvanceLaborThreshold: rules };
+      s.government.employees = Array.from({ length: 1700 }, (_, k) => k);
+      s.government.wageBill = 85_000_000_007;
+      beginPeriod(L);
+      bondSupplyEvent(s);
+      expect(account.amount).toBe(-7_000_000);
+      expect(s.government.bondOffer?.quantity).toBe(7);
+      expect(L.agents.every((a) => a.assets.length === 6 && a.liabilities.length === 6)).toBe(true);
+      expect(L.movements).toHaveLength(216);
+      expect('treasuryAdvanceLaborThreshold' in RULES).toBe(false);
+    }
+  });
+
+  it('emisión de 0 bonos que quedó de un superávit (payInterests 210–211, emitBonds 191–195): ausencia de acción en el 22 y el 29', () => {
+    // Superávit: la cuenta llega al 29 con +5 (µ: 5.000.000) y sin ganancias del BC → se emiten 0 bonos (como JMAB).
+    const sur = setup(5_000_000, 0);
+    sur.s.government.bondOffer = null;
+    bondSupplyEvent(sur.s);
+    expect(sur.s.government.bondOffer).toMatchObject({ quantity: 0, price: 1, age: 0 });
+    // Evento 22 del tick siguiente: con la emisión de 0 todo da igual que sin emisión (mismo ledger y mismo gobierno), y
+    // la emisión sigue (la saca el 29).
+    const a = setup(-1_000_000, 0);
+    const b = setup(-1_000_000, 0);
+    a.s.government.bondOffer = { quantity: 0, price: 1, rate: 0.0025, maturity: 1, age: 0 };
+    b.s.government.bondOffer = null;
+    bondInterestEvent(a.s);
+    bondInterestEvent(b.s);
+    expect(JSON.stringify(a.L)).toBe(JSON.stringify(b.L));
+    expect(a.s.government.totInterestsBonds).toBe(b.s.government.totInterestsBonds);
+    expect(a.s.government.bondOffer).toMatchObject({ quantity: 0 });
+    // Evento 29: suma 0 y la reemplaza; la emisión es ⌈déficit⌉ (el 22 pagó intereses y rescates de los bonos iniciales),
+    // igual que sin la emisión de 0.
+    const deficit = -a.account.amount;
+    expect(deficit).toBeGreaterThan(0);
+    bondSupplyEvent(a.s);
+    bondSupplyEvent(b.s);
+    expect(JSON.stringify(a.L)).toBe(JSON.stringify(b.L));
+    expect(a.s.government.bondOffer).toEqual(b.s.government.bondOffer);
+    expect(a.s.government.bondOffer).toMatchObject({ quantity: Math.ceil(deficit / 1e6), age: 0 });
+    expect(a.s.government.active[MKT.BONDS]).toBe(true);
+  });
+
   it('una emisión propia todavía sin vender: error explícito (no pasa en 7 semillas × 400 trimestres), en los eventos 29 y 22', () => {
     const { s } = setup(-1_000_000, 0);
     s.government.bondOffer = { quantity: 3, price: 1, rate: 0.0025, maturity: 1, age: 1 };
@@ -2698,9 +2778,39 @@ describe('evento 35 (segunda etapa del mercado de bonos): casos a mano', () => {
     expect(s.government.active[MKT.BONDS]).toBe(true);
   });
 
-  it('racionamiento (pide más de lo que queda): error explícito (no portado; no pasa en el base)', () => {
-    const { s, rng } = setup(5, [10]);
-    expect(() => bondMarketSecondStepEvent(s, rng)).toThrow(/racionamiento/);
+  it('racionamiento (BondMechanism.execute 67–71 y 95–108): compra lo que queda y sigue activo; la emisión se agota y el que sigue no compra', () => {
+    // Emisión de 700; piden 500 (banco 120), 400 (121) y 300 (122). Orden de la mezcla con la semilla 7: 122, 120, 121.
+    // A mano: 122 compra 300 (= demanda, queda inactivo); a 120 le quedan 400 < 500: compra 400 y sigue activo; la emisión
+    // llega a 0 (se retira, gobierno inactivo); 121 encuentra la emisión agotada: nada y sigue activo.
+    const { s, L, rng } = setup(700, [500, 400, 300]);
+    const [b120, b121, b122] = s.banks;
+    expect([b120!.id, b121!.id, b122!.id]).toEqual([120, 121, 122]);
+    const res0 = s.banks.map((b) => reservesOf(s, b.id).amount);
+    const gov0 = govAccount(s).amount;
+    const govBonds0 = contractIds(L, s.government.id, 'liabilities', 'bond').length;
+    const bonds121 = [...contractIds(L, 121, 'assets', 'bond')];
+    const nw = netFinancialWorths(L);
+    const cp = beginPeriod(L);
+    bondMarketSecondStepEvent(s, rng);
+    expect(assertFlows(L, cp)).toBeUndefined();
+    expect(assertLedger(L)).toBeUndefined();
+    expect(s.populations.banks.filter((id) => id >= 120 && id <= 122)).toEqual([122, 120, 121]);
+    const newGov = contractIds(L, s.government.id, 'liabilities', 'bond').slice(govBonds0).map((c) => contractOf(L, c));
+    expect(newGov.map((c) => [c.holder, c.quantity, c.amount])).toEqual([
+      [122, 300, 300_000_000],
+      [120, 400, 400_000_000],
+    ]);
+    expect(reservesOf(s, 122).amount).toBe(res0[2]! - 300_000_000);
+    expect(reservesOf(s, 120).amount).toBe(res0[0]! - 400_000_000);
+    expect(reservesOf(s, 121).amount).toBe(res0[1]!);
+    expect(contractIds(L, 121, 'assets', 'bond')).toEqual(bonds121);
+    expect(govAccount(s).amount).toBe(gov0 + 700_000_000);
+    expect(b122!.active[MKT.BONDS]).toBe(false);
+    expect(b120!.active[MKT.BONDS]).toBe(true); // racionado: sigue activo (69–71)
+    expect(b121!.active[MKT.BONDS]).toBe(true); // emisión agotada: ausencia de acción (61–62)
+    expect(s.government.bondOffer).toBeNull(); // retireExhaustedBondOffer (104–108)
+    expect(s.government.active[MKT.BONDS]).toBe(false);
+    expect(netFinancialWorths(L)).toEqual(nw);
   });
 
   it('reservas insuficientes: error explícito (no portado; no pasa en el base)', () => {

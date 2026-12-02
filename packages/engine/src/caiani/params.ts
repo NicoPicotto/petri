@@ -306,6 +306,15 @@ export interface RuleParams {
    */
   consumerSwitchingLambda: number;
   consumerSwitchingPayOrReceive: boolean; // 1785
+  /**
+   * **Extensión F-b** (no es de Caiani; aprobada por Nico el 2026-11-30, criterio de la Fase 0 sobre el port;
+   * cambio-de-enfoque.md, "Extensiones", y reglas-caiani.md, sec. 42): adelanto del BC al Tesoro por el gasto extra en
+   * empleo público. Si está, en el evento 29, antes de emitir bonos, el BC le acredita al gobierno la parte de la masa
+   * salarial pública del tick que corresponde a los empleados por encima de este umbral (el empleo público del base,
+   * 1.360) y la anota en el contrato `treasuryAdvance` (`treasuryAdvanceEvent`, events.ts). **Ausente en el base** (y no
+   * `undefined`): con la perilla apagada, el estado y su hash son los del base.
+   */
+  treasuryAdvanceLaborThreshold?: number;
 }
 
 /**

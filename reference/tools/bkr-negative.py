@@ -68,7 +68,8 @@ for log in sorted(glob.glob(os.path.join(port, 'run-*', 'run.log'))):
     w = re.search(r'^vigilancias (\{.*\})$', txt, re.M)
     if w:
         import json
-        v = json.loads(w.group(1))
+        # Claves con la unidad entre paréntesis desde el 2026-12-02 (port-v4.test.ts, COUNTER_UNITS): se le saca.
+        v = {k.split(" (")[0]: x for k, x in json.loads(w.group(1)).items()}
         if v.get('negativeHouseholdDeposits'):
             watched += v['negativeHouseholdDeposits']
             mins.append((os.path.basename(d), v['minHouseholdDeposit'] / 1e6, bool(m and 'negativo' in m.group(2))))

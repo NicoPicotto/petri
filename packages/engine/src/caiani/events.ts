@@ -16,7 +16,7 @@
  * Registro regla por regla (ecuación, línea de JMAB, verificación): docs/reglas-caiani.md.
  */
 
-import { agentOf, cleanup, closeContract, contractIds, delistFromIssuer, contractOf, credit, firstAsset, installments, netFinancialWorth, open, pay, rawInstallments, setContractRate, writeDown, type AgentId, type ContractKind, type Ledger } from './ledger';
+import { agentOf, cleanup, closeContract, contractIds, delistFromIssuer, contractOf, credit, firstAsset, installments, netFinancialWorth, open, pay, rawInstallments, setContractRate, writeDown, type AgentId, type ContractId, type ContractKind, type Ledger } from './ledger';
 import { CarryRounder, MICRO_PER_UNIT, allocateLargestRemainder, toMicro, toUnits, type Micro } from './money';
 import { PaymentBatch, type SettleReport } from './payments';
 import { expNeg } from '../detmath';
@@ -2690,9 +2690,13 @@ export function bondInterestEvent(s: CaianiState): SettleReport {
   const g = s.government;
   const account = contractIds(L, g.id, 'assets', 'reserves')[0];
   if (account === undefined) throw new Error('gobierno sin cuenta en el BC');
-  // Emisión propia todavía en manos del gobierno (JMAB: `setQuantity(0)` del bono que se tiene a sí mismo). No pasa nunca:
-  // vigilancia del oráculo, 7 semillas × 400 trimestres (reglas-caiani.md, sec. 28). Error explícito.
-  if (g.bondOffer !== null) throw new Error('evento 22: emisión propia del gobierno sin vender (no pasa en 7 semillas × 400 trimestres; no portado)');
+  // Emisión propia todavía en manos del gobierno (JMAB: `setQuantity(0)` del bono que se tiene a sí mismo, 210–211). En el
+  // base no pasa nunca (vigilancia del oráculo, 7 semillas × 400 trimestres; reglas-caiani.md, sec. 28). **De cantidad 0**
+  // (la emisión de 0 bonos de un superávit, que nadie compra): `setQuantity(0)` no cambia nada, ausencia de acción, portada
+  // el 2026-12-02 con el OK de Nico (sec. 21); la saca el evento 29. Con bonos sin vender: error explícito (no portado).
+  if (g.bondOffer !== null && g.bondOffer.quantity !== 0) {
+    throw new Error('evento 22: emisión propia del gobierno sin vender (no pasa en 7 semillas × 400 trimestres; no portado)');
+  }
   const batch = new PaymentBatch(L);
   const redeemed: number[] = [];
   let total = 0;
@@ -3504,7 +3508,8 @@ export const SITE_BOND_SUPPLY = 'Government.emitBonds';
  * 2. `determineBondsInterestRate` (`Government` 174–177): `BondInterestRateStrategy` (XML 2909–2912), constante 0,0025.
  * 3. `emitBonds` (183–197): si el saldo de la cuenta es negativo (el déficit), cantidad = ⌈|déficit| / precio⌉ (precio 1;
  *    decisión registrada: un déficit justo en un entero es frágil); se le suma la emisión propia que el gobierno todavía
- *    tenga (error explícito: no pasa nunca en 7 semillas × 400 trimestres, vigilancia del oráculo); la nueva
+ *    tenga (de cantidad 0, la de un superávit: no cambia nada y se reemplaza, portado el 2026-12-02; con bonos: error
+ *    explícito, no pasa nunca en 7 semillas × 400 trimestres, vigilancia del oráculo); la nueva
  *    emisión (vencimiento 1, la tasa de arriba, edad 0) es la oferta del gobierno (`bondOffer`: no es un contrato,
  *    ledger-contratos.md, sec. 2.2). Sin déficit, se emiten 0 bonos, como en JMAB. Activo en el mercado de bonos.
  */
@@ -3526,6 +3531,8 @@ export function bondSupplyEvent(s: CaianiState): void {
     derivedContract(account, t);
     derivedValue(g.id, 'profitsFromCB', t);
   }
+  const threshold = s.rules.treasuryAdvanceLaborThreshold;
+  if (threshold !== undefined) treasuryAdvanceEvent(s, account, threshold);
   g.bondInterestRate = s.rules.governmentBondInterestRate;
   const price = s.rules.governmentBondPrice;
   const deficit = contractOf(L, account).amount;
@@ -3534,11 +3541,45 @@ export function bondSupplyEvent(s: CaianiState): void {
     // Forzada con el déficit en 0 µ (JMAB −residuo): ⌈0⌉ = 0 y el techo, frágil, se fuerza al 1 de JMAB (inventario H).
     quantity = ceiling(`${SITE_BOND_SUPPLY} ⌈|déficit| / precio⌉`, -deficit / MICRO_PER_UNIT / price, 'amount', MICRO_PER_UNIT, g.id);
   }
-  if (g.bondOffer !== null) {
+  // Emisión propia que quedó del tick anterior (JMAB, `emitBonds` 191–195: se suma a la nueva y se saca). **De cantidad 0**
+  // (superávit: 0 bonos que nadie compra): sumar 0 y reemplazarla es ausencia de acción, portada el 2026-12-02 con el OK de
+  // Nico (reglas-caiani.md, sec. 28). Con bonos sin vender: error explícito (no pasa en 7 semillas × 400 trimestres).
+  if (g.bondOffer !== null && g.bondOffer.quantity !== 0) {
     throw new Error('evento 29: el gobierno todavía tiene una emisión propia sin vender (no pasa en 7 semillas × 400 trimestres; no portado)');
   }
   g.bondOffer = { quantity, price, rate: g.bondInterestRate, maturity: s.rules.governmentBondMaturity, age: 0 };
   g.active[MKT.BONDS] = true;
+}
+
+/**
+ * **Extensión F-b: adelanto del BC al Tesoro** (no es de Caiani; aprobada por Nico el 2026-11-30 para el criterio de la
+ * Fase 0 sobre el port: "más emisión" = más gasto público financiado por el banco central; cambio-de-enfoque.md,
+ * "Extensiones", y reglas-caiani.md, sec. 42). Corre en el evento 29, después de `receiveCBProfits` y antes de
+ * `emitBonds`, solo si `rules.treasuryAdvanceLaborThreshold` está:
+ * - gasto extra E = round(masa salarial pública del tick × max(0, n − umbral) / n), con n = empleados públicos (los que
+ *   cobraron en el evento 21; `wageBill` en µ). Es la parte de la masa salarial de los puestos por encima del empleo
+ *   público del base, al salario medio público: el gasto extra **bruto** (lo que ese gasto vuelve en impuestos baja la
+ *   emisión de bonos, como cualquier recaudación);
+ * - si E > 0: la cuenta del gobierno en el BC sube E y el contrato `treasuryAdvance` (tenedor el BC, emisor el gobierno)
+ *   sube E (categoría `treasuryAdvances`, financiera: ningún patrimonio cambia). El contrato es uno solo, acumulado, se
+ *   abre la primera vez (sin él, el estado del base no cambia), sin interés ni vencimiento: **supuesto explícito**, porque
+ *   en Caiani las ganancias del BC vuelven al gobierno (`receiveCBProfits`), así que el interés volvería igual.
+ * Fuentes: el adelanto transitorio del BCRA al Tesoro (Carta Orgánica, Ley 24.144, art. 20) como modelo institucional; el
+ * instrumento `advances` de la Fase 0 (docs/sfc.md); Godley y Lavoie (2007), cap. 4 (modelo PC: las ganancias del BC
+ * vuelven al gobierno). Es un contrato aparte de los adelantos a los bancos para que el evento 0 no le calcule interés.
+ */
+export function treasuryAdvanceEvent(s: CaianiState, account: ContractId, threshold: number): void {
+  const L = s.ledger;
+  const g = s.government;
+  const n = g.employees.length;
+  const extra = Math.max(0, n - threshold);
+  if (extra === 0) return;
+  const amount = Math.round((g.wageBill * extra) / n);
+  if (amount <= 0) return;
+  let contract = contractIds(L, s.centralBank.id, 'assets', 'treasuryAdvance')[0];
+  if (contract === undefined) contract = open(L, 'treasuryAdvance', s.centralBank.id, g.id, 0, { rate: 0 }, 'treasuryAdvances');
+  credit(L, contract, amount, 'treasuryAdvances');
+  credit(L, account, amount, 'treasuryAdvances');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3769,8 +3810,10 @@ export const SITE_BOND_MECHANISM = 'BondMechanism.execute';
  *   `BondMechanism.execute` 59–112):
  *   - sin emisión (ya agotada): no hace nada y el banco sigue activo (61–62; ausencia de acción, portada);
  *   - q = min(`bondDemand`, `(int)` emisión); si q = demanda, el banco queda inactivo (67–71). **Racionamiento
- *     (q < demanda): error explícito** (decisión de Nico, 2026-11-15: lógica propia que ningún V3 ejercita; no pasa en el
- *     base porque el evento 34 deja exactamente la suma de las demandas);
+ *     (q < demanda): el banco compra los q que quedan y sigue activo**, como en JMAB; la emisión se agota (la retira
+ *     `retireExhaustedBondOffer`) y los bancos que siguen no compran nada (rama de arriba). No pasa en el base (el evento
+ *     34 deja exactamente la suma de las demandas); pasa con la extensión F-b (rama 1 del evento 31 con el error de
+ *     JMAB). Fue error explícito hasta el 2026-12-01; portado con el OK de Nico ese día (reglas-caiani.md, sec. 34);
  *   - paga desde su primera cuenta de reservas (`getPayingStocks`, `reallocateLiquidity` sin efecto con una sola).
  *     **Reservas < q × precio: error explícito** (86–94; misma decisión). La comparación es una decisión registrada,
  *     en µ;
@@ -3792,13 +3835,9 @@ export function bondMarketSecondStepEvent(s: CaianiState, rng: CaianiRng): void 
     if (offer === null) continue; // emisión agotada: nada, el banco sigue activo
     const demanded = b.bondDemand;
     const q = Math.min(demanded, Math.trunc(offer.quantity));
-    if (q < demanded) {
-      throw new Error(
-        `${SITE_BOND_MECHANISM}: racionamiento del banco ${id} (pide ${demanded}, quedan ${offer.quantity}); no pasa en el base ` +
-          'y no está portado (reglas-caiani.md, sec. 34)',
-      );
-    }
-    b.active[MKT.BONDS] = false;
+    // Racionamiento (q < demanda): el banco compra lo que queda y sigue activo (67–71; portado el 2026-12-01 con el OK de
+    // Nico, reglas-caiani.md, sec. 34): el resto del camino es el de la compra sin racionamiento.
+    if (q === demanded) b.active[MKT.BONDS] = false;
     const amount = toMicro(q * offer.price);
     const reserves = contractIds(L, id, 'assets', 'reserves')[0];
     if (reserves === undefined) throw new Error(`banco ${id} sin reservas`);

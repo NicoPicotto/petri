@@ -176,7 +176,8 @@ def bkr():
                 d = os.path.join(PORT, sc, f"run-{i:02d}")
             log = open(os.path.join(d, "run.log"), encoding="utf-8").read()
             motors[MOTOR_RE.search(log).group(1)] = motors.get(MOTOR_RE.search(log).group(1), 0) + 1
-            w = json.loads(VIG_RE.findall(log)[-1])
+            # Claves con la unidad entre paréntesis desde el 2026-12-02 (port-v4.test.ts, COUNTER_UNITS): se le saca.
+            w = {k.split(" (")[0]: x for k, x in json.loads(VIG_RE.findall(log)[-1]).items()}
             within += w.get("negativeHouseholdDeposits", 0) > 0
             at_close += w.get("negativeHouseholdDepositsAtClose", 0) > 0
         runs = sorted(d for d in os.listdir(os.path.join(RUNS, "oracle", "v5-bkr", sc)) if d.startswith("p3-bkr"))

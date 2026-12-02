@@ -157,6 +157,13 @@ Ninguna de estas piezas depende de qué reglas de comportamiento se usen:
 5. **Tamaño.** Caiani: 8.000 hogares, 100 empresas de consumo, 20 de capital, 10 bancos. Petri: 2.000 hogares, 100 + 20 empresas, 1 banco. Medir el costo por tick en el navegador.
 6. **Criterios de salida.** El de la Fase 0 (más emisión ⇒ más inflación) y el de G = 0 se vuelven a correr con el port. Primero hay que reproducir los resultados publicados de Caiani (estado estacionario, correlaciones del paper) como prueba de que el port es fiel.
 
+## Extensiones del port (implementadas)
+
+Cada una: qué cambia respecto de Caiani, por qué, fuente y test; con la extensión apagada, el estado (y su hash) es el del base.
+
+- **F-b, adelanto del BC al Tesoro** (P5, criterio de la Fase 0; aprobada por Nico el 2026-11-30). Si está el parámetro `treasuryAdvanceLaborThreshold`, en el evento 29 el BC le acredita al gobierno el gasto extra bruto en empleo público (los puestos por encima del umbral, al salario medio público) contra un contrato aparte, acumulado y sin interés (supuesto explícito: las ganancias del BC vuelven al gobierno). Por qué: con la regla de Caiani el déficit extra lo compran sobre todo los bancos; la decisión de Nico es que "más emisión" = más gasto financiado por el BC. Fuentes: Carta Orgánica del BCRA (Ley 24.144, art. 20), el instrumento `advances` de la Fase 0 (sfc.md), Godley y Lavoie (2007), cap. 4. Detalle, homogeneidad y tests en reglas-caiani.md, sec. 42.
+- **Perillas movidas por tick desde la herramienta** (P5): el empleo público (B, B′) y la recta de G = 0 (empleo público, seguro de desempleo e impuestos) no cambian el motor, que lee esos parámetros de `s.rules` en cada tick; la herramienta los cambia antes de cada tick y los registra como un log de perillas (`reference/tools/port-v4.test.ts`, plan, sec. 7).
+
 ## Extensiones argentinas ya identificadas (pendientes, siguen valiendo)
 
 - Ajuste por inflación contable como perilla (RT 6, NIC 29, Ley 27.468): ganancias ficticias, e impuesto a esas ganancias cuando entre Ganancias.

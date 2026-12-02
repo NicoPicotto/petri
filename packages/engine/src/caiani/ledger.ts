@@ -34,8 +34,17 @@ export type ContractId = number;
 export const SECTORS = ['household', 'consumptionFirm', 'capitalFirm', 'bank', 'government', 'centralBank'] as const;
 export type Sector = (typeof SECTORS)[number];
 
-/** Tipos de contrato, en el orden de los ids de JMAB (StaticValues.SM_*: 0, 1, 4, 5, 6, 7). */
-export const CONTRACT_KINDS = ['cash', 'deposit', 'loan', 'bond', 'reserves', 'advance'] as const;
+/**
+ * Tipos de contrato, en el orden de los ids de JMAB (StaticValues.SM_*: 0, 1, 4, 5, 6, 7), y después los de las
+ * extensiones (cambio-de-enfoque.md, "Extensiones"):
+ * - `treasuryAdvance`: adelanto del BC al Tesoro (F-b, criterio de la Fase 0 sobre el port; aprobado por Nico el
+ *   2026-11-30). Tenedor el BC, emisor el gobierno; sin interés ni vencimiento; acumulado (`treasuryAdvanceEvent`, events.ts).
+ * Las listas y las celdas de movimientos de los tipos de extensión se crean **la primera vez que se usan** (`open`,
+ * `commitMerged`): sin la extensión, el estado es el del base, también su hash.
+ */
+export const CONTRACT_KINDS = ['cash', 'deposit', 'loan', 'bond', 'reserves', 'advance', 'treasuryAdvance'] as const;
+/** Tipos del base de Caiani: los que tienen lista desde la creación del agente. */
+export const BASE_KIND_COUNT = 6;
 export type ContractKind = (typeof CONTRACT_KINDS)[number];
 
 export const SECTOR_INDEX: Readonly<Record<Sector, number>> = {
@@ -53,6 +62,7 @@ export const KIND_INDEX: Readonly<Record<ContractKind, number>> = {
   bond: 3,
   reserves: 4,
   advance: 5,
+  treasuryAdvance: 6,
 };
 
 /** Tenedores y emisores permitidos por tipo (escenario base de Caiani; ledger-contratos.md, sec. 1). */
@@ -64,6 +74,7 @@ export const ALLOWED: Readonly<Record<ContractKind, { holders: readonly Sector[]
   // La cuenta del gobierno en el BC es un "Deposit" de tipo reservas en JMAB.
   reserves: { holders: ['bank', 'government'], issuers: ['centralBank'] },
   advance: { holders: ['centralBank'], issuers: ['bank'] },
+  treasuryAdvance: { holders: ['centralBank'], issuers: ['government'] },
 };
 
 /** Tipos que funcionan como medio de pago (`pay`, `payTo`). */
@@ -138,6 +149,8 @@ export const FLOW_CATEGORIES = {
   advanceInterest: 'current',
   dividends: 'current',
   centralBankProfits: 'current',
+  /** Adelanto del BC al Tesoro (extensión F-b; `treasuryAdvanceEvent`): el contrato y la cuenta del gobierno suben juntos. */
+  treasuryAdvances: 'financial',
   /** Pérdida del tenedor y ganancia del emisor: quiebras, quitas, préstamos que vencen con saldo. */
   writeOff: 'current',
   /**
@@ -215,7 +228,12 @@ export interface Ledger {
   stats: LedgerStats;
 }
 
-export const MOVEMENT_CELLS = CONTRACT_KINDS.length * SECTORS.length * SECTORS.length;
+/**
+ * Celdas de movimientos del base (`Ledger.movements` arranca con estas; `beginPeriod` también). Las de los tipos de
+ * extensión se agregan la primera vez que un flujo las toca (`commitMerged`), hasta `ALL_MOVEMENT_CELLS`.
+ */
+export const MOVEMENT_CELLS = BASE_KIND_COUNT * SECTORS.length * SECTORS.length;
+export const ALL_MOVEMENT_CELLS = CONTRACT_KINDS.length * SECTORS.length * SECTORS.length;
 
 export function movementIndex(kind: ContractKind, holder: Sector, issuer: Sector): number {
   return (KIND_INDEX[kind] * SECTORS.length + SECTOR_INDEX[holder]) * SECTORS.length + SECTOR_INDEX[issuer];
@@ -237,8 +255,8 @@ export function addAgent(ledger: Ledger, sector: Sector): AgentId {
   ledger.agents.push({
     id,
     sector,
-    assets: CONTRACT_KINDS.map(() => []),
-    liabilities: CONTRACT_KINDS.map(() => []),
+    assets: CONTRACT_KINDS.slice(0, BASE_KIND_COUNT).map(() => []),
+    liabilities: CONTRACT_KINDS.slice(0, BASE_KIND_COUNT).map(() => []),
   });
   return id;
 }
@@ -262,7 +280,16 @@ export function contractIds(
   side: 'assets' | 'liabilities',
   kind: ContractKind,
 ): readonly ContractId[] {
-  return agentOf(ledger, agent)[side][KIND_INDEX[kind]] as ContractId[];
+  return agentOf(ledger, agent)[side][KIND_INDEX[kind]] ?? NO_CONTRACTS;
+}
+
+const NO_CONTRACTS: readonly ContractId[] = Object.freeze([]);
+
+/** La lista de un tipo de un agente, creándola si es de un tipo de extensión que el agente todavía no usó. */
+function listOf(lists: ContractId[][], kind: ContractKind): ContractId[] {
+  const k = KIND_INDEX[kind];
+  while (lists.length <= k) lists.push([]);
+  return lists[k] as ContractId[];
 }
 
 /** Primer contrato de un tipo (como `getItemStockMatrix(true, id)` de JMAB), o undefined. */
@@ -369,6 +396,7 @@ function commitMerged(
       else ledger.stats.negativeReservesBank += 1;
     }
     const cell = movementIndex(c.kind, agentOf(ledger, c.holder).sector, agentOf(ledger, c.issuer).sector);
+    if (cell >= ledger.movements.length) while (ledger.movements.length < ALL_MOVEMENT_CELLS) ledger.movements.push(0);
     ledger.movements[cell] = (ledger.movements[cell] as number) + d;
   }
   ledger.flowLog.push({ category, payer, payee, amount, contracts, deltas });
@@ -421,8 +449,8 @@ export function open(
     c.maturity = terms.maturity;
   }
   ledger.contracts[id] = c;
-  (h.assets[KIND_INDEX[kind]] as ContractId[]).push(id);
-  (i.liabilities[KIND_INDEX[kind]] as ContractId[]).push(id);
+  listOf(h.assets, kind).push(id);
+  listOf(i.liabilities, kind).push(id);
   if (amount > 0) applyLegs(ledger, [[id, amount]], category, issuer, holder, amount);
   return id;
 }
