@@ -17,6 +17,8 @@ la salida estándar:
    con el impuesto negativo del evento 24 (Nico, 2026-12-01, antes de correr: rescate del Estado que sigue existiendo con
    G = 0; sin umbral): monto como % del PBI nominal en cada trimestre del 201 al 400, de G = 0 y de A de la misma semilla,
    en p5/g0-negtax-pct-gdp.csv, y su evolución por tramos (201-220, 221-240, 241-300, 301-350, 351-400) en el informe.
+Dato informado agregado el 2026-12-02 (Nico, después del resultado de la Fase 0; no toca el criterio): deuda neta del
+gobierno sobre el PBI (adelanto + bonos − saldo de la cuenta del gobierno en el BC, después del evento 28), en 2 y 3.
 Uso: python3 -I p5_compare.py  (desde reference/tools).
 """
 import importlib.util
@@ -48,6 +50,7 @@ UNITS = {
     "realGDP_301_400": "unidades reales de Caiani", "inflK_301_400": "pp trimestrales, tendencia HP",
     "debt_gdp_301_400": "cociente del PBI nominal trimestral", "bankBonds_gdp": "cociente del PBI nominal trimestral",
     "cbBonds_gdp": "cociente del PBI nominal trimestral", "tAdv_gdp": "cociente del PBI nominal trimestral",
+    "netDebt_gdp_301_400": "cociente del PBI nominal trimestral; después del evento 28",
     "defaults_201_400": "cantidad", "negHH": "cantidad", "negTax_gdp_301_400": "cociente del PBI nominal trimestral",
 }
 
@@ -120,6 +123,12 @@ def measures(st):
         "bankBonds_gdp": float((p5["bankBonds"][w] / 1e6 / nominal_gdp[w]).mean()),
         "cbBonds_gdp": float((p5["cbBonds"][w] / 1e6 / nominal_gdp[w]).mean()),
         "tAdv_gdp": float((p5["treasuryAdvance"][w] / 1e6 / nominal_gdp[w]).mean()),
+        # Deuda neta del gobierno (Nico, 2026-12-02; dato informado, no criterio): adelanto + bonos − saldo de la cuenta del
+        # gobierno en el BC, medida después del evento 28 (antes de la emisión del 29), el único momento del tick con el saldo
+        # de la cuenta en data/p5.csv (govAccountBefore29). Ahí: el adelanto es el del cierre del tick anterior (solo cambia
+        # en el 29, treasuryAdvanceEvent; sin interés ni vencimiento); los bonos son 0 (vencimiento 1, se pagan en el 22:
+        # bondInterestEvent, age === maturity). No cuenta las ganancias del BC que el 29 acredita después.
+        "netDebt_gdp_301_400": float(((p5["treasuryAdvance"][299:399] - p5["govAccountBefore29"][w]) / 1e6 / nominal_gdp[w]).mean()),
         "defaults_201_400": int(p5["cDefaults"][200:].sum() + p5["kDefaults"][200:].sum() + p5["bankDefaults"][200:].sum()),
         "negHH": int(p5["negHHDepositsCum"][-1]),
         "negTax_gdp_301_400": float((p5["negTaxAmount"][w] / 1e6 / nominal_gdp[w]).mean()),
@@ -319,7 +328,7 @@ def main():
     st = {sc: {s: status(sc, s) for s in SEEDS} for sc in ("A", "B", "Bp", "G0")}
     lines = homogeneity(st)
     keys = ["a", "b", "infl_301_400", "unemp_201_300", "unemp_301_400", "realwage_301_400", "realGDP_301_400", "inflK_301_400",
-            "debt_gdp_301_400", "bankBonds_gdp", "cbBonds_gdp", "tAdv_gdp", "defaults_201_400", "negHH", "negTax_gdp_301_400"]
+            "debt_gdp_301_400", "bankBonds_gdp", "cbBonds_gdp", "tAdv_gdp", "netDebt_gdp_301_400", "defaults_201_400", "negHH", "negTax_gdp_301_400"]
     out, v0 = paired(st["A"], st["B"], keys, "Fase 0: B contra A (1º = A, 2º = B)", "greater", ("a", "b"))
     lines += out
     lines.append(f"   CRITERIO DE LA FASE 0: {'sin resultado' if v0 is None else ('PASA' if v0 else 'NO PASA (se reporta, no se ajusta; se investiga)')}"
