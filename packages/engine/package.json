@@ -5,7 +5,8 @@
   "license": "GPL-3.0-or-later",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./caiani": "./src/caiani/index.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -13,6 +14,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "report:fase0": "vite-node scripts/fase0-report.ts",
     "report:fase1": "vite-node scripts/fase1-report.ts",
+    "warm:caiani": "vite-node scripts/make-warm-caiani.ts --",
     "test:slow": "PETRI_SLOW=1 vitest run",
     "test:v3": "PETRI_V3=full vitest run --no-file-parallelism",
     "test:v3-chain": "PETRI_V3_CHAIN=1 vitest run --no-file-parallelism test/caiani-v3-chain.test.ts"

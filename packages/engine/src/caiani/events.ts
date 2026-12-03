@@ -2180,7 +2180,10 @@ function integerBalance(batch: PaymentBatch, contract: number, what: string): Mi
  *    semillas, evento 21: el hogar paga el aporte antes de cobrar en el mismo evento su salario o su seguro) y no se
  *    chequea. El saldo pendiente negativo entra así en el patrimonio que reparte las quiebras siguientes del mismo
  *    evento (`getNetWealth`). El ledger no lo ve: el lote liquida el neto al cerrar. Si al cerrar el evento sigue
- *    negativo, error explícito (`assertHouseholdDepositsNonNegative`; no visto en el base).
+ *    negativo, queda así, como en JMAB (depósito de hogar negativo portado, aprobado por Nico el 2026-11-25;
+ *    reglas-caiani.md, sec. 19): lo cuenta `watchHouseholdDepositsAtClose` y lo deja en 0 el impuesto negativo del
+ *    evento 24 (`taxesEvent`), que tira error si queda alguno. Hasta el 2026-11-25 era error explícito al cerrar los
+ *    eventos 20 y 21 (`assertHouseholdDepositsNonNegative`, ya sacado).
  * 6. Lo que queda de cada préstamo se condona (`writeOff`) y suma a `currentNonPerformingLoans` del prestamista,
  *    menos el sobrepago (la pérdida negativa de JMAB).
  * Si la deuda es 0, JMAB no hace nada más (ni pone el depósito en 0).

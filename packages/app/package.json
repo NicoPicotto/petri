@@ -6,10 +6,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "bench": "vite --config vite.bench.config.ts",
     "build": "tsc -p tsconfig.json && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json",
-    "e2e": "node scripts/e2e-cdp.mjs"
+    "e2e": "node scripts/e2e-cdp.mjs",
+    "bench:chrome": "node scripts/bench-chrome.mjs"
   },
   "dependencies": {
     "@petri/engine": "workspace:*",
