@@ -77,6 +77,7 @@ async function run(req: BenchRequest): Promise<BenchDone> {
     }
     const progress: BenchProgress = { type: 'progress', capsule: req.capsule, tick: t, ms: tickMs[tickMs.length - 1]! };
     scope.postMessage(progress);
+    if (req.pauseMs) await new Promise<void>((resolve) => setTimeout(resolve, req.pauseMs));
   }
   return { type: 'done', capsule: req.capsule, storedHash, timings, eventIds, tickMs, eventMs, hashes, hashMs, tickWindows, hashWindows };
 }

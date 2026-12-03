@@ -3,7 +3,7 @@
  * `pnpm --filter @petri/app bench` (vite.bench.config.ts, puerto 5174) en /bench.html.
  * Parámetros (URL): `ticks` (trimestres desde el 200; por defecto 20), `mode` (`parallel`: A y B a la vez, como en la app;
  * `solo`: A sola y después B sola, cada una en su worker, para medir la memoria de cada worker), `label` (para el
- * archivo de resultados) y `auto=1` (arranca solo).
+ * archivo de resultados), `pause` (ms de pausa entre trimestres; paso 6b) y `auto=1` (arranca solo).
  * Avisa al servidor cuando arranca y termina cada worker (`/__p6-bench/mark`, para alinear la memoria que mide el script de
  * afuera) y le manda los resultados (`/__p6-bench/result`), que el servidor guarda en reference/p0/runs/p6/bench/.
  */
@@ -13,6 +13,7 @@ const params = new URLSearchParams(location.search);
 const TICKS = Number(params.get('ticks') ?? 20);
 const MODE = params.get('mode') === 'solo' ? 'solo' : 'parallel';
 const LABEL = params.get('label') ?? 'manual';
+const PAUSE_MS = Number(params.get('pause') ?? 0);
 const WARM_URL = '/warm/caiani-s1-t200.json.gz';
 const out = document.getElementById('out')!;
 const show = (line: string) => {
@@ -38,7 +39,7 @@ function runCapsule(capsule: BenchCapsule): Promise<BenchDone> {
       }
     };
     worker.onerror = (e) => reject(new Error(`${capsule}: ${e.message}`));
-    worker.postMessage({ capsule, url: WARM_URL, ticks: TICKS });
+    worker.postMessage({ capsule, url: WARM_URL, ticks: TICKS, pauseMs: PAUSE_MS });
   });
 }
 

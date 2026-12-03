@@ -1,10 +1,14 @@
 /**
  * Arnés de medición de P6 (paso 3) en Chrome headless, vía el protocolo DevTools. Sin dependencias (Node ≥ 22).
  * Con `pnpm --filter @petri/app bench` corriendo (puerto 5174):
- *   node packages/app/scripts/bench-chrome.mjs [--ticks 20] [--mode parallel|solo] [--label chrome-parallel] [--chrome <ruta>]
+ *   node packages/app/scripts/bench-chrome.mjs [--ticks 20] [--mode parallel|solo] [--label chrome-parallel] [--gc 1] [--chrome <ruta>]
  * Abre bench.html con auto=1 y, mientras corre:
  * - se engancha a cada worker (Target.setAutoAttach) y cada 250 ms lee su heap de JS (`Runtime.getHeapUsage`: usedSize y
  *   totalSize, bytes): guarda el pico de cada worker;
+ * - con --gc 1 (paso 6b), antes de cada lectura fuerza la recolección en el worker (`HeapProfiler.collectGarbage`): lo
+ *   leído es el heap VIVO (sin basura). El worker corre cada trimestre sin ceder el hilo, así que la recolección y la lectura
+ *   se atienden en la pausa entre trimestres (--pause, por defecto 1.500 ms con --gc): es la memoria viva al final de cada
+ *   trimestre;
  * - muestrea la memoria residente (RSS, KiB, `ps`) de los procesos renderer de este Chrome (los workers viven ahí).
  * Espera el archivo de resultados que guarda el servidor (reference/p0/runs/p6/bench/<label>-result.json) y escribe al lado
  * <label>-chrome-memory.json. Sale con código 1 si la página informó un error, si hubo excepciones o si se vence el tiempo.
@@ -20,9 +24,11 @@ const args = Object.fromEntries(
 );
 const TICKS = Number(args.ticks ?? 20);
 const MODE = args.mode ?? 'parallel';
-const LABEL = args.label ?? `chrome-${MODE}`;
+const FORCE_GC = args.gc === '1';
+const LABEL = args.label ?? `chrome-${MODE}${FORCE_GC ? '-gc' : ''}`;
 const CHROME = args.chrome ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const URL_BENCH = `${args.url ?? 'http://localhost:5174/bench.html'}?ticks=${TICKS}&mode=${MODE}&label=${LABEL}&auto=1`;
+const PAUSE_MS = Number(args.pause ?? (FORCE_GC ? 1500 : 0));
+const URL_BENCH = `${args.url ?? 'http://localhost:5174/bench.html'}?ticks=${TICKS}&mode=${MODE}&label=${LABEL}&pause=${PAUSE_MS}&auto=1`;
 const OUT = fileURLToPath(new URL('../../../reference/p0/runs/p6/bench/', import.meta.url));
 const RESULT = join(OUT, `${LABEL}-result.json`);
 const PORT = 9334;
@@ -84,6 +90,7 @@ try {
     if (Date.now() - t0 > TIMEOUT_MS) throw new Error('se venció el tiempo esperando los resultados');
     for (const [sid, w] of workers) {
       if (!w.alive) continue;
+      if (FORCE_GC) await Promise.race([send('HeapProfiler.collectGarbage', {}, sid), sleep(5000)]);
       const r = await Promise.race([send('Runtime.getHeapUsage', {}, sid), sleep(2000).then(() => null)]);
       if (r?.result) {
         w.peakUsed = Math.max(w.peakUsed, r.result.usedSize);
@@ -103,7 +110,8 @@ try {
   const memory = {
     label: LABEL,
     mode: MODE,
-    note: 'heap de JS de cada worker (Runtime.getHeapUsage, bytes, pico cada 250 ms); RSS de los procesos renderer de este Chrome (KiB, ps)',
+    note: `heap de JS de cada worker (Runtime.getHeapUsage, bytes, pico cada 250 ms${FORCE_GC ? ', después de forzar la recolección: heap VIVO' : ''}); RSS de los procesos renderer de este Chrome (KiB, ps)`,
+    forcedGc: FORCE_GC,
     workers: [...workers.values()].map((w) => ({ worker: w.key, 'pico usedSize (bytes)': w.peakUsed, 'pico totalSize (bytes)': w.peakTotal, 'usedSize [ms desde 1970, bytes]': w.samples })),
     'renderer RSS [ms desde 1970, KiB]': rendererSamples,
   };

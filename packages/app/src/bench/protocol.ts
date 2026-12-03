@@ -8,6 +8,8 @@ export interface BenchRequest {
   url: string;
   /** Trimestres a correr desde el 200. */
   ticks: number;
+  /** Pausa entre trimestres, ms (paso 6b: deja que DevTools fuerce la recolección y lea el heap entre trimestres). */
+  pauseMs?: number;
 }
 
 export interface BenchProgress {

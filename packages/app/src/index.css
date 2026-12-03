@@ -15,6 +15,7 @@
 
   --dot-employed: #2e9e74;
   --dot-unemployed: #d4d4d0;
+  --dot-public: #8a4fd1;
   --dot-q1: #e8eef9;
   --dot-q2: #b9cdf0;
   --dot-q3: #7ea4e3;
@@ -44,6 +45,7 @@
 
     --dot-employed: #4cc495;
     --dot-unemployed: #3a3a40;
+    --dot-public: #b48cff;
     --dot-q1: #26324a;
     --dot-q2: #2f4d85;
     --dot-q3: #4a76c7;
@@ -320,4 +322,23 @@ input {
 }
 .chart .u-legend {
   color: var(--text);
+}
+
+/* Port de Caiani (P6) */
+.key-public {
+  background: var(--dot-public);
+}
+.capsule-subtitle {
+  font-weight: normal;
+  font-size: 0.85em;
+}
+.knob-switch {
+  white-space: normal;
+  text-align: left;
+}
+.stop-at {
+  width: 4em;
+}
+.perf {
+  font-size: 0.85em;
 }

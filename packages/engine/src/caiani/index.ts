@@ -23,3 +23,4 @@ export * from './serialize';
 export * from './knobs';
 export * from './indicators';
 export * from './warm';
+export * from './capsule';

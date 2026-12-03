@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json",
     "e2e": "node scripts/e2e-cdp.mjs",
-    "bench:chrome": "node scripts/bench-chrome.mjs"
+    "bench:chrome": "node scripts/bench-chrome.mjs",
+    "e2e:caiani": "node scripts/e2e-caiani.mjs"
   },
   "dependencies": {
     "@petri/engine": "workspace:*",
