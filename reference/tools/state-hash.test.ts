@@ -32,6 +32,8 @@ const EVENTS: ((s: C.CaianiState, r: C.CaianiRng) => unknown)[] = [
 function hashState(s: C.CaianiState): string {
   const seen = new WeakSet<object>();
   const norm = (v: unknown): unknown => {
+    // Registro de flujos en columnas (`FlowLog`, P6 6b): como su arreglo de objetos.
+    if (typeof (v as { toArray?: unknown } | null)?.toArray === 'function' && typeof (v as { writeHashText?: unknown }).writeHashText === 'function') return norm((v as { toArray: () => unknown[] }).toArray());
     if (v instanceof Map) return [...v.entries()].map(([k, x]) => [k, norm(x)]);
     if (v instanceof Set) return [...v.values()].map(norm);
     if (Array.isArray(v)) return v.map(norm);

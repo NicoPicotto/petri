@@ -15,6 +15,7 @@
  * quedarían dos copias, y cambiar una ya no cambiaría la otra).
  */
 import type { RngState } from '../rng';
+import { FlowLog } from './ledger';
 import type { CaianiState } from './state';
 
 export const CAIANI_STATE_FORMAT = 'petri-caiani-state';
@@ -115,6 +116,10 @@ export function deserializeCaianiState(x: SerializedCaianiState): { state: Caian
     holder[last] = n;
   }
   if (state.round !== x.round) throw new Error(`el estado dice ronda ${state.round} y el sobre ${x.round}`);
+  // El registro de flujos se guarda vacío (`[]`): al cargar es un `FlowLog` vacío (mismo hash: `[]`).
+  const log = (state.ledger as unknown as { flowLog: unknown }).flowLog;
+  if (!Array.isArray(log) || log.length !== 0) throw new Error('el estado guardado tiene que traer flowLog vacío');
+  state.ledger.flowLog = new FlowLog();
   if (!Array.isArray(x.rng) || x.rng.length !== 4) throw new Error('rng: se esperaban 4 enteros');
   return { state, rng: [x.rng[0], x.rng[1], x.rng[2], x.rng[3]] };
 }

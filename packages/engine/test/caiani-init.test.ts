@@ -38,7 +38,7 @@ describe('inicialización del port de Caiani: casos a mano', () => {
 
   it('el ledger queda bien formado y sin flujos registrados', () => {
     expect(checkLedger(L)).toEqual([]);
-    expect(L.flowLog).toEqual([]);
+    expect(L.flowLog.toArray()).toEqual([]);
   });
 
   it('hogares: depósito de 80.704,13311 / 8.000 en el banco i / 800, sin efectivo', () => {

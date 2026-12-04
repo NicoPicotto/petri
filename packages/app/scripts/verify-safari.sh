@@ -16,7 +16,7 @@ rm -f "$RESULT"
 python3 -I "$ROOT/reference/tools/p6-mem-sampler.py" com.apple.WebKit.WebContent "$OUT/$LABEL-safari-rss.tsv" &
 SAMPLER=$!
 sleep 2
-open -a Safari "http://localhost:5174/?verify=/__p6-bench/file/$FILE&report=$LABEL"
+open -a Safari "http://localhost:5174/?verify=/__p6-bench/file/$FILE&report=$LABEL&blank=1"
 for _ in $(seq 1 900); do
   [ -f "$RESULT" ] && break
   sleep 2

@@ -3,7 +3,8 @@
  * `pnpm --filter @petri/app bench` (vite.bench.config.ts, puerto 5174) en /bench.html.
  * Parámetros (URL): `ticks` (trimestres desde el 200; por defecto 20), `mode` (`parallel`: A y B a la vez, como en la app;
  * `solo`: A sola y después B sola, cada una en su worker, para medir la memoria de cada worker), `label` (para el
- * archivo de resultados), `pause` (ms de pausa entre trimestres; paso 6b) y `auto=1` (arranca solo).
+ * archivo de resultados), `pause` (ms de pausa entre trimestres; paso 6b), `auto=1` (arranca solo) y `blank=1` (al terminar
+ * va a about:blank, para que la pestaña libere la memoria).
  * Avisa al servidor cuando arranca y termina cada worker (`/__p6-bench/mark`, para alinear la memoria que mide el script de
  * afuera) y le manda los resultados (`/__p6-bench/result`), que el servidor guarda en reference/p0/runs/p6/bench/.
  */
@@ -56,6 +57,9 @@ async function main(): Promise<void> {
     }
     await post('result', { label: LABEL, mode: MODE, ticks: TICKS, userAgent: navigator.userAgent, wallMs: Date.now() - started, results });
     show('resultados enviados');
+    // blank=1: libera la memoria de la pestaña (Safari la retiene aunque los workers terminen; una pestaña abierta con
+    // `open` no se puede cerrar desde la página).
+    if (params.get('blank') === '1') location.replace('about:blank');
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     show(`ERROR: ${message}`);

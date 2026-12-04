@@ -178,6 +178,177 @@ export interface FlowRecord {
   deltas: Micro[];
 }
 
+const FLOW_CATEGORY_LIST = Object.keys(FLOW_CATEGORIES) as FlowCategory[];
+const FLOW_CATEGORY_INDEX = new Map(FLOW_CATEGORY_LIST.map((c, i) => [c, i] as const));
+/** Texto de cada categoría en el hash (`JSON.stringify`), calculado una vez. */
+const FLOW_CATEGORY_TEXT = FLOW_CATEGORY_LIST.map((c) => JSON.stringify(c));
+const hashNumber = (v: number) => (Number.isFinite(v) ? JSON.stringify(v) : String(v));
+
+function int32(x: number, what: string): number {
+  if ((x | 0) !== x) throw new Error(`registro de flujos: ${what} ${x} no es un entero de 32 bits`);
+  return x;
+}
+
+/**
+ * Registro de flujos del período en columnas de arreglos tipados (P6, paso 6b, opción (a) aprobada por Nico el
+ * 2026-12-03). Guarda lo mismo que el arreglo de `FlowRecord` de antes, sin un objeto ni dos arreglos por registro:
+ * - por registro: categoría (índice en `FLOW_CATEGORIES`), pagador, cobrador, monto y dónde empiezan sus patas;
+ * - por pata: contrato y variación (incluidas las de variación 0, como antes).
+ * Montos y variaciones en `Float64Array`: guardan cualquier `number` tal cual (también −0 y NaN). Ids en `Int32Array`:
+ * un id que no es un entero de 32 bits da error explícito (no se trunca). Las columnas crecen al doble y se reutilizan
+ * entre períodos (`clear`).
+ * **Hash:** `writeHashText` escribe exactamente el texto que el recorrido de `hashCaianiState` escribía para el arreglo de
+ * objetos (claves ordenadas: amount, category, contracts, deltas, payee, payer), así el hash del estado no cambia
+ * (`test/caiani-flowlog.test.ts`). Los recorridos de hash lo reconocen por ese método. `toJSON` da el arreglo de objetos.
+ */
+export class FlowLog {
+  private n = 0;
+  private legs = 0;
+  private category = new Uint8Array(1024);
+  private payer = new Int32Array(1024);
+  private payee = new Int32Array(1024);
+  private amount = new Float64Array(1024);
+  /** Primera pata de cada registro; la del registro n es `legs`. */
+  private legStart = new Int32Array(1025);
+  private contract = new Int32Array(4096);
+  private delta = new Float64Array(4096);
+
+  /** Cantidad de registros. */
+  get length(): number {
+    return this.n;
+  }
+
+  /** Cantidad de patas (contrato y variación) de todos los registros. */
+  get legCount(): number {
+    return this.legs;
+  }
+
+  /** Vacía el registro (conserva la capacidad). */
+  clear(): void {
+    this.n = 0;
+    this.legs = 0;
+  }
+
+  push(category: FlowCategory, payer: AgentId, payee: AgentId, amount: Micro, contracts: readonly ContractId[], deltas: readonly Micro[]): void {
+    const c = FLOW_CATEGORY_INDEX.get(category);
+    if (c === undefined) throw new Error(`registro de flujos: categoría desconocida ${String(category)}`);
+    if (contracts.length !== deltas.length) throw new Error('registro de flujos: contratos y variaciones de distinto largo');
+    if (this.n === this.category.length) this.growRecords();
+    while (this.legs + contracts.length > this.contract.length) this.growLegs();
+    const r = this.n;
+    this.category[r] = c;
+    this.payer[r] = int32(payer, 'pagador');
+    this.payee[r] = int32(payee, 'cobrador');
+    this.amount[r] = amount;
+    this.legStart[r] = this.legs;
+    for (let k = 0; k < contracts.length; k++) {
+      this.contract[this.legs] = int32(contracts[k]!, 'contrato');
+      this.delta[this.legs] = deltas[k]!;
+      this.legs += 1;
+    }
+    this.n = r + 1;
+    this.legStart[this.n] = this.legs;
+  }
+
+  /** El registro i como objeto (nuevo en cada llamada). */
+  record(i: number): FlowRecord {
+    if (!Number.isInteger(i) || i < 0 || i >= this.n) throw new Error(`registro de flujos: no hay registro ${i}`);
+    const a = this.legStart[i]!;
+    const b = this.legStart[i + 1]!;
+    return {
+      category: FLOW_CATEGORY_LIST[this.category[i]!]!,
+      payer: this.payer[i]!,
+      payee: this.payee[i]!,
+      amount: this.amount[i]!,
+      contracts: Array.from(this.contract.subarray(a, b)),
+      deltas: Array.from(this.delta.subarray(a, b)),
+    };
+  }
+
+  /** Registros [start, end) como objetos (como `Array.prototype.slice`, sin índices negativos). */
+  slice(start = 0, end = this.n): FlowRecord[] {
+    const out: FlowRecord[] = [];
+    for (let i = Math.max(0, start); i < Math.min(end, this.n); i++) out.push(this.record(i));
+    return out;
+  }
+
+  toArray(): FlowRecord[] {
+    return this.slice();
+  }
+
+  toJSON(): FlowRecord[] {
+    return this.toArray();
+  }
+
+  *[Symbol.iterator](): IterableIterator<FlowRecord> {
+    for (let i = 0; i < this.n; i++) yield this.record(i);
+  }
+
+  /** El texto del hash (ver el encabezado), sin crear los objetos. */
+  writeHashText(put: (s: string) => void): void {
+    put('[');
+    for (let i = 0; i < this.n; i++) {
+      const a = this.legStart[i]!;
+      const b = this.legStart[i + 1]!;
+      put('{"amount":');
+      put(hashNumber(this.amount[i]!));
+      put(',"category":');
+      put(FLOW_CATEGORY_TEXT[this.category[i]!]!);
+      put(',"contracts":[');
+      for (let k = a; k < b; k++) {
+        put(hashNumber(this.contract[k]!));
+        put(',');
+      }
+      put('],"deltas":[');
+      for (let k = a; k < b; k++) {
+        put(hashNumber(this.delta[k]!));
+        put(',');
+      }
+      put('],"payee":');
+      put(hashNumber(this.payee[i]!));
+      put(',"payer":');
+      put(hashNumber(this.payer[i]!));
+      put(',},');
+    }
+    put(']');
+  }
+
+  private growRecords(): void {
+    const cap = this.category.length * 2;
+    const grow = <T extends Uint8Array | Int32Array | Float64Array>(old: T, make: (n: number) => T, size: number): T => {
+      const next = make(size);
+      next.set(old);
+      return next;
+    };
+    this.category = grow(this.category, (k) => new Uint8Array(k), cap);
+    this.payer = grow(this.payer, (k) => new Int32Array(k), cap);
+    this.payee = grow(this.payee, (k) => new Int32Array(k), cap);
+    this.amount = grow(this.amount, (k) => new Float64Array(k), cap);
+    this.legStart = grow(this.legStart, (k) => new Int32Array(k), cap + 1);
+  }
+
+  private growLegs(): void {
+    const cap = this.contract.length * 2;
+    const contract = new Int32Array(cap);
+    contract.set(this.contract);
+    const delta = new Float64Array(cap);
+    delta.set(this.delta);
+    this.contract = contract;
+    this.delta = delta;
+  }
+
+  /** Capacidad reservada (registros, patas) y bytes de las columnas (para medir la memoria). */
+  capacity(): { records: number; legs: number; bytes: number } {
+    const cols = [this.category, this.payer, this.payee, this.amount, this.legStart, this.contract, this.delta];
+    return { records: this.category.length, legs: this.contract.length, bytes: cols.reduce((x, c) => x + c.byteLength, 0) };
+  }
+}
+
+/** ¿Tiene `v` un texto de hash propio (un `FlowLog`)? Lo usan los recorridos de hash (por método: sirve entre copias del módulo). */
+export function hasHashText(v: unknown): v is { writeHashText: (put: (s: string) => void) => void } {
+  return typeof v === 'object' && v !== null && typeof (v as { writeHashText?: unknown }).writeHashText === 'function';
+}
+
 export interface LedgerStats {
   /** Veces que una operación llevó las reservas de un banco de ≥ 0 a < 0 (decisión de Nico, 2026-11-13). */
   negativeReservesBank: number;
@@ -219,7 +390,7 @@ export interface Ledger {
   contracts: Record<number, Contract>;
   agents: AgentAccounts[];
   /** Registro de flujos desde el último `beginPeriod` (flows.ts). */
-  flowLog: FlowRecord[];
+  flowLog: FlowLog;
   /**
    * Variación acumulada de saldos desde el último `beginPeriod`, por tipo, sector del tenedor y
    * sector del emisor: índice (kind · 6 + sector tenedor) · 6 + sector emisor.
@@ -244,7 +415,7 @@ export function createLedger(): Ledger {
     nextContractId: 0,
     contracts: {},
     agents: [],
-    flowLog: [],
+    flowLog: new FlowLog(),
     movements: new Array<number>(MOVEMENT_CELLS).fill(0),
     stats: { negativeReservesBank: 0, negativeReservesGovernment: 0, writtenOffAtExpiry: 0 },
   };
@@ -399,7 +570,7 @@ function commitMerged(
     if (cell >= ledger.movements.length) while (ledger.movements.length < ALL_MOVEMENT_CELLS) ledger.movements.push(0);
     ledger.movements[cell] = (ledger.movements[cell] as number) + d;
   }
-  ledger.flowLog.push({ category, payer, payee, amount, contracts, deltas });
+  ledger.flowLog.push(category, payer, payee, amount, contracts, deltas);
 }
 
 // ---------------------------------------------------------------------------------------------

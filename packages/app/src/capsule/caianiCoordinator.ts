@@ -93,6 +93,8 @@ export class CaianiCoordinator {
   private version = 0;
   private epoch = 0;
   private looping = false;
+  /** Después de `dispose` (React en desarrollo monta dos veces): no informa errores ni avanza. */
+  disposed = false;
 
   // --- Suscripción para React (useSyncExternalStore) ---
   subscribe = (listener: () => void): (() => void) => {
@@ -156,7 +158,8 @@ export class CaianiCoordinator {
       this.loading = false;
       this.notify();
     } catch (err) {
-      this.fail(err);
+      // Un error de una época vieja (o de un coordinador descartado, cuyos workers se terminaron) no es de esta corrida.
+      if (epoch === this.epoch && !this.disposed) this.fail(err);
     }
   }
 
@@ -285,6 +288,7 @@ export class CaianiCoordinator {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.epoch++;
     this.running = false;
     for (const id of CAPSULE_IDS) this.clients[id].terminate();

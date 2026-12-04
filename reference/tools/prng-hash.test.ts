@@ -55,7 +55,10 @@ function hashState(s: C.CaianiState): string {
     }
   };
   const walk = (v: unknown): void => {
-    if (v instanceof Map) {
+    if (typeof (v as { writeHashText?: unknown } | null)?.writeHashText === 'function') {
+      // Registro de flujos en columnas (`FlowLog`, P6 6b): escribe el mismo texto que su arreglo de objetos.
+      (v as { writeHashText: (put: (x: string) => void) => void }).writeHashText(put);
+    } else if (v instanceof Map) {
       put('M[');
       for (const [k, x] of v) {
         walk(k);

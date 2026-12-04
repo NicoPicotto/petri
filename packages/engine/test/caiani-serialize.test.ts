@@ -42,7 +42,7 @@ describe('serializeCaianiState / deserializeCaianiState (casos a mano)', () => {
     expect(Object.is(b[1], -0)).toBe(true);
     expect(Object.is(b[2], 0)).toBe(true);
     expect(b[3]).toBe(1.5e-300);
-    expect(state.ledger.flowLog).toEqual([]);
+    expect(state.ledger.flowLog.toArray()).toEqual([]);
     expect(Object.keys(t)).toEqual(Object.keys(s));
     expect(rng).toEqual([1, 2, 3, 4]);
     // El original no cambia.

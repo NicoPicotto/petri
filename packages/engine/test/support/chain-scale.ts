@@ -16,7 +16,7 @@
  *
  * No toca el motor: solo lee el estado y el `flowLog` del ledger.
  */
-import type { AgentId, CaianiState, FlowRecord, InputRecorder, InputTerm } from '../../src/caiani';
+import type { AgentId, CaianiState, FlowLog, InputRecorder, InputTerm } from '../../src/caiani';
 import type { ScaleSource } from './jmab-dump';
 
 /** Antes de un evento: cuántos bienes de consumo tiene cada hogar (los nuevos son los que se crean en él). */
@@ -27,7 +27,7 @@ export class ChainScales implements ScaleSource {
   private readonly start = new Map<number, number>();
   /** Por contrato: Σ |monto| de los flujos del `flowLog` que lo tocaron. */
   private readonly flows = new Map<number, number>();
-  private log: FlowRecord[];
+  private log: FlowLog;
   private logIndex = 0;
   /** Por etiqueta: escala y valor confirmados al cerrar el evento anterior. */
   private readonly S = new Map<string, number>();
@@ -50,7 +50,7 @@ export class ChainScales implements ScaleSource {
   private sync(): void {
     if (this.s.ledger.flowLog !== this.log) throw new Error('ChainScales: se reemplazó el flowLog dentro de la cadena');
     for (; this.logIndex < this.log.length; this.logIndex++) {
-      const r = this.log[this.logIndex]!;
+      const r = this.log.record(this.logIndex);
       for (const id of r.contracts) this.flows.set(id, (this.flows.get(id) ?? 0) + Math.abs(r.amount));
     }
   }

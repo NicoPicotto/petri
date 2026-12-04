@@ -334,7 +334,7 @@ describe('intereses de depósitos, quitas y limpieza', () => {
     const w = world();
     writeDown(w.L, w.hDep, 30);
     expect(amt(w.L, w.hDep)).toBe(270);
-    expect(w.L.flowLog.at(-1)).toMatchObject({ category: 'writeOff', payer: w.h, payee: w.b1 });
+    expect(w.L.flowLog.toArray().at(-1)).toMatchObject({ category: 'writeOff', payer: w.h, payee: w.b1 });
     expectConsistent(w.L, w.cp);
   });
 

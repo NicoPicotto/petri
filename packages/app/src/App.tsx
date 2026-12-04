@@ -37,9 +37,11 @@ function Lab({ coordinator }: { coordinator: CaianiCoordinator }) {
 /**
  * Solo en desarrollo (verificación automática de P6, pasos 5 y 6): `window.__petri` expone el coordinador a los scripts
  * de prueba, y `?verify=<url del archivo de corrida>` lo importa al cargar; con `&report=<etiqueta>` manda el resultado al
- * servidor del arnés (vite.bench.config.ts), que lo guarda en reference/p0/runs/p6/bench/.
+ * servidor del arnés (vite.bench.config.ts), que lo guarda en reference/p0/runs/p6/bench/; con `&blank=1`, al terminar
+ * va a about:blank (libera la memoria de la pestaña).
  */
 async function devHooks(c: CaianiCoordinator): Promise<void> {
+  if (c.disposed) return; // React en desarrollo monta dos veces: el primer coordinador se descarta.
   (window as unknown as { __petri: CaianiCoordinator }).__petri = c;
   const params = new URLSearchParams(location.search);
   const url = params.get('verify');
@@ -61,6 +63,8 @@ async function devHooks(c: CaianiCoordinator): Promise<void> {
       body: JSON.stringify({ label, userAgent: navigator.userAgent, ...result }),
     });
   }
+  // blank=1: al terminar, about:blank (la pestaña libera la memoria de las cápsulas).
+  if (params.get('blank') === '1') location.replace('about:blank');
 }
 
 export function App() {

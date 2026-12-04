@@ -347,7 +347,7 @@ describe('PaymentBatch: pagos pendientes en double y cierre del evento', () => {
     expect(amt(L, w.res2) - r2).toBe(fromBank1);
     expect(Math.abs(fromBank1 - (13 + 30.4))).toBeLessThan(2);
     // Registros: el aporte es una transferencia corriente hogar → empresa (ownersBailout) más la baja del préstamo.
-    const owners = L.flowLog.filter((r) => r.category === 'ownersBailout');
+    const owners = L.flowLog.toArray().filter((r) => r.category === 'ownersBailout');
     expect(owners.map((r) => [r.payer, r.payee])).toEqual([
       [h1, f],
       [contractOf(L, w.d3).holder, f],
@@ -380,7 +380,7 @@ describe('PaymentBatch: pagos pendientes en double y cierre del evento', () => {
     expect(amt(L, w.res2) - r2).toBe(r1 - amt(L, w.res1));
     expect(r1 - amt(L, w.res1)).toBe(300 - amt(L, w.d1));
     // Registros del aporte negativo: el prestamista le presta a la empresa (loans) y la empresa le paga al hogar.
-    const owners = L.flowLog.filter((r) => r.category === 'ownersBailout');
+    const owners = L.flowLog.toArray().filter((r) => r.category === 'ownersBailout');
     expect(owners.map((r) => [r.payer, r.payee])).toEqual([
       [h1, f],
       [h3, f],
@@ -437,7 +437,7 @@ describe('PaymentBatch: pagos pendientes en double y cierre del evento', () => {
       ]),
     ).toThrow(/quedaría en -400/);
     expect(JSON.stringify(w.L.contracts)).toBe(before);
-    expect(w.L.flowLog).toEqual([]);
+    expect(w.L.flowLog.toArray()).toEqual([]);
   });
 
   it('una cuenta que cobra y después paga puede pasar por un saldo intermedio negativo dentro del lote', () => {

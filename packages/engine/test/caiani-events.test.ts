@@ -1394,7 +1394,7 @@ describe('evento 20 (servicio de la deuda): casos a mano', () => {
     for (const id of order) expect(Math.abs(before.get(id)! - hDep.get(id)!.amount - paid.get(id)! * 1e6)).toBeLessThan(1);
     // Hay un registro bailoutRefund: el préstamo sube y el hogar cobra (flujo ownersBailout empresa → hogar).
     const last = order[order.length - 1]!;
-    const refundLog = L.flowLog.filter((r) => r.category === 'ownersBailout' && r.payee === last && r.payer === c.id);
+    const refundLog = L.flowLog.toArray().filter((r) => r.category === 'ownersBailout' && r.payee === last && r.payer === c.id);
     expect(refundLog.length).toBe(1);
     expect(Math.abs(refundLog[0]!.amount + refunds[0]!.amount * 1e6)).toBeLessThan(1);
     // Los préstamos se cierran; la morosidad suma la pérdida que queda en JMAB (banksLosses, con el signo).
@@ -1417,7 +1417,7 @@ describe('evento 20 (servicio de la deuda): casos a mano', () => {
     expect(assertFlows(L, cp)).toBeUndefined();
     expect(assertLedger(L)).toBeUndefined();
     // Paga casi todo D (su patrimonio, con los bienes, es casi todo el de los hogares): a < 1 µ de lo que paga en double.
-    const paid = L.flowLog.filter((r) => r.category === 'ownersBailout' && r.payer === h.id).reduce((a, r) => a + r.amount, 0);
+    const paid = L.flowLog.toArray().filter((r) => r.category === 'ownersBailout' && r.payer === h.id).reduce((a, r) => a + r.amount, 0);
     expect(paid).toBeGreaterThan(d0);
     expect(dep.amount).toBe(d0 - paid);
     expect(dep.amount).toBeLessThan(0);
@@ -1442,7 +1442,7 @@ describe('evento 20 (servicio de la deuda): casos a mano', () => {
     expect(h.lags[LAG.TAXES]![1]).toBe(neg / 1e6);
     expect(h.lags[LAG.NETWEALTH]![1]).toBe(0);
     expect(s.watch?.negativeTaxes).toBe(1);
-    expect(L.flowLog.filter((r) => r.category === 'taxes').map((r) => [r.payer, r.payee, r.amount])).toEqual([[s.government.id, h.id, -neg]]);
+    expect(L.flowLog.toArray().filter((r) => r.category === 'taxes').map((r) => [r.payer, r.payee, r.amount])).toEqual([[s.government.id, h.id, -neg]]);
   });
 
   it('aporte con el patrimonio del hogar negativo: el aporte da negativo y el hogar cobra (bailoutRefund); con patrimonio 0 la decisión es frágil (operando: el patrimonio)', () => {
@@ -1463,11 +1463,11 @@ describe('evento 20 (servicio de la deuda): casos a mano', () => {
     expect(assertLedger(L)).toBeUndefined();
     // El hogar con patrimonio negativo cobra en los dos préstamos (un registro empresa → hogar por préstamo) y su depósito
     // sube; el de patrimonio 0 no paga ni cobra.
-    const refunds = L.flowLog.filter((r) => r.category === 'ownersBailout' && r.payer === c.id && r.payee === hNeg.id);
+    const refunds = L.flowLog.toArray().filter((r) => r.category === 'ownersBailout' && r.payer === c.id && r.payee === hNeg.id);
     expect(refunds.length).toBe(2);
     expect(depNeg.amount).toBe(-2_000_000 + refunds.reduce((a, r) => a + r.amount, 0));
     expect(depNeg.amount).toBeGreaterThan(-2_000_000);
-    expect(L.flowLog.some((r) => r.category === 'ownersBailout' && (r.payer === hZero.id || r.payee === hZero.id))).toBe(false);
+    expect(L.flowLog.toArray().some((r) => r.category === 'ownersBailout' && (r.payer === hZero.id || r.payee === hZero.id))).toBe(false);
     expect(depZero.amount).toBe(0);
     // Decisiones: las del hogar de patrimonio 0 son frágiles (operando 0 con escala 0); ninguna más.
     const site = rec.log[20]![`${SITE_BANKRUPTCY} aporte negativo`]!;
@@ -1504,7 +1504,7 @@ describe('evento 20 (servicio de la deuda): casos a mano', () => {
     expect(dep.amount).toBe(0);
     expect(bank.currentNonPerformingLoans).toBe(npl);
     expect(k.bailoutCost).toBe(0); // sin aporte de los dueños (solo las empresas de consumo)
-    const writeOffs = L.flowLog.filter((r) => r.category === 'writeOff');
+    const writeOffs = L.flowLog.toArray().filter((r) => r.category === 'writeOff');
     expect(writeOffs.map((r) => [r.payer, r.payee, r.amount])).toEqual([[k.id, bank.id, 200_000]]);
   });
 });
@@ -1558,7 +1558,7 @@ describe('evento 21 (salarios y seguro de desempleo): casos a mano', () => {
     expect(c.defaulted).toBe(true);
     expect(dep.amount).toBe(0);
     // Camino (a) (decisión de Nico, 2026-11-14): el lote reparte exactamente los 10 µ; cada empleado a < 1 µ de 10/50.
-    const wages = L.flowLog.filter((r) => r.category === 'wages' && r.payer === c.id);
+    const wages = L.flowLog.toArray().filter((r) => r.category === 'wages' && r.payer === c.id);
     expect(wages.reduce((a, r) => a + r.amount, 0)).toBe(10);
     for (const r of wages) expect(Math.abs(r.amount - 10 / n)).toBeLessThan(1);
     expect(new Set(wages.map((r) => r.payee)).size).toBe(wages.length); // a lo sumo un pago por empleado
@@ -1588,7 +1588,7 @@ describe('evento 21 (salarios y seguro de desempleo): casos a mano', () => {
     expect(Math.abs(g.doleExpenditure - 0.4 * average * nUnemployed * 1e6)).toBeLessThan(1);
     // La cuenta del gobierno baja en salarios + seguro (a < 1 µ del total en double).
     expect(Math.abs(a0 - contractOf(L, account).amount - (12_000_000 + 0.4 * average * nUnemployed * 1e6))).toBeLessThan(1);
-    const dole = L.flowLog.filter((r) => r.category === 'unemploymentBenefits');
+    const dole = L.flowLog.toArray().filter((r) => r.category === 'unemploymentBenefits');
     expect(dole.length).toBe(nUnemployed);
   });
 
@@ -1612,8 +1612,8 @@ describe('evento 21 (salarios y seguro de desempleo): casos a mano', () => {
     expect(c.defaulted).toBe(true);
     const cost = c.bailoutCost; // en µ: el aporte de los dueños (la pérdida de la empresa, < 20)
     expect(cost).toBeGreaterThan(10_000_000 - 1);
-    const paid = L.flowLog.filter((r) => r.category === 'ownersBailout' && r.payer === h.id).reduce((a, r) => a + r.amount, 0);
-    const dole = L.flowLog.filter((r) => r.category === 'unemploymentBenefits' && r.payee === h.id).reduce((a, r) => a + r.amount, 0);
+    const paid = L.flowLog.toArray().filter((r) => r.category === 'ownersBailout' && r.payer === h.id).reduce((a, r) => a + r.amount, 0);
+    const dole = L.flowLog.toArray().filter((r) => r.category === 'unemploymentBenefits' && r.payee === h.id).reduce((a, r) => a + r.amount, 0);
     expect(paid).toBeGreaterThan(1_000); // dentro del lote, el depósito quedó negativo
     // ≈ cost / 20 (a menos de 1%: el patrimonio total del reparto es el del momento de la quiebra, no el de antes del evento)
     expect(Math.abs(paid - cost / 20)).toBeLessThan((cost / 20) * 0.01);
@@ -1679,10 +1679,10 @@ describe('evento 22 (intereses y rescate de los bonos): casos a mano', () => {
     });
     expect(g.totInterestsBonds).toBe(Math.round(interests * 1e6));
     expect(Math.abs(acc0 - contractOf(L, account).amount - (interests + principal) * 1e6)).toBeLessThan(1);
-    const flows = L.flowLog.filter((r) => r.category === 'bondInterest');
+    const flows = L.flowLog.toArray().filter((r) => r.category === 'bondInterest');
     expect(flows.length).toBe(bonds.length);
     // Cada rescate son dos registros `bonds`: el pago al tenedor y la baja del bono.
-    expect(L.flowLog.filter((r) => r.category === 'bonds').length).toBe(2 * (bonds.length - 1));
+    expect(L.flowLog.toArray().filter((r) => r.category === 'bonds').length).toBe(2 * (bonds.length - 1));
   });
 });
 
@@ -1713,7 +1713,7 @@ describe('evento 23 (servicio de los adelantos del BC): casos a mano', () => {
     expect(res(b2.id)).toBe(r2);
     expect(b1.advancesInterests).toBe(700_000); // toMicro(0,700000005)
     expect(b2.advancesInterests).toBe(0);
-    expect(L.flowLog.filter((r) => r.category === 'advanceInterest').length).toBe(2);
+    expect(L.flowLog.toArray().filter((r) => r.category === 'advanceInterest').length).toBe(2);
   });
 });
 
@@ -1788,7 +1788,7 @@ describe('evento 24 (impuestos): casos a mano', () => {
     expect(Math.abs(d0 - dep.amount - lag(LAG.TAXES) * 1e6)).toBeLessThan(1);
     expect(dep.amount - d0).toBe(reservesOf(dep.issuer).amount - r0);
     expect(gov.amount - g0).toBe(d0 - dep.amount);
-    expect(L.flowLog.filter((f) => f.category === 'taxes')).toHaveLength(1);
+    expect(L.flowLog.toArray().filter((f) => f.category === 'taxes')).toHaveLength(1);
   });
 
   it('empresa de consumo con impuestos mayores que el depósito: no paga (0), y la ganancia después de impuestos es la de antes', () => {
@@ -1991,7 +1991,7 @@ describe('evento 25 (dividendos): casos a mano', () => {
       }
     }
     for (const b of new Set(banks)) expect(reservesOf(b).amount - r0.get(b)!).toBe(dRes.get(b) ?? 0);
-    expect(L.flowLog.filter((f) => f.category === 'dividends')).toHaveLength(2);
+    expect(L.flowLog.toArray().filter((f) => f.category === 'dividends')).toHaveLength(2);
   });
 
   it('dos empresas: la segunda reparte con el patrimonio que dejó la primera (4 → 3 y 1; 8 → 6 y 2)', () => {
@@ -2306,7 +2306,7 @@ describe('evento 28 (quiebra de los bancos): casos a mano', () => {
     expect(cut).toBe(H);
     const exp = b.expectations[EXPECTATION.DEPOSITS]!;
     for (const row of exp.passed) expect(row).toEqual([toUnits(D - H), toUnits(D - H)]);
-    expect(L.flowLog.filter((f) => f.category === 'writeOff').length).toBeGreaterThanOrEqual(deps.length);
+    expect(L.flowLog.toArray().filter((f) => f.category === 'writeOff').length).toBeGreaterThanOrEqual(deps.length);
     for (const o of s.banks.slice(1)) expect(o.defaulted).toBe(false);
   });
 
@@ -2381,7 +2381,7 @@ describe('evento 29 (emisión de bonos): casos a mano', () => {
     expect(s.government.bondOffer).toEqual({ quantity: 100_667, price: 1, rate: 0.0025, maturity: 1, age: 0 });
     expect(s.government.active[MKT.BONDS]).toBe(true);
     expect(contractIds(L, s.government.id, 'liabilities', 'bond')).toHaveLength(bonds0); // la emisión no es un contrato
-    expect(L.flowLog.filter((f) => f.category === 'centralBankProfits')).toHaveLength(1);
+    expect(L.flowLog.toArray().filter((f) => f.category === 'centralBankProfits')).toHaveLength(1);
   });
 
   it('sin déficit se emiten 0 bonos; un déficit justo en un entero da ese entero', () => {
@@ -2416,7 +2416,7 @@ describe('evento 29 (emisión de bonos): casos a mano', () => {
     // financiero: ningún patrimonio cambia
     expect(netFinancialWorth(L, g)).toBe(nwG);
     expect(netFinancialWorth(L, cb)).toBe(nwCB);
-    expect(L.flowLog.filter((f) => f.category === 'treasuryAdvances').map((f) => f.amount)).toEqual([17_000_000_001, 17_000_000_001]);
+    expect(L.flowLog.toArray().filter((f) => f.category === 'treasuryAdvances').map((f) => f.amount)).toEqual([17_000_000_001, 17_000_000_001]);
     // el evento 0 no le calcula interés (no es un `advance` de los bancos)
     expect(contractIds(L, cb, 'assets', 'advance').includes(adv.id)).toBe(false);
     // otro tick: se acumula en el mismo contrato

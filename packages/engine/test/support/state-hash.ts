@@ -1,7 +1,8 @@
 /**
  * Hash SHA-256 del estado del port recorrido en orden (claves de objetos ordenadas, `Map` y `Set` como listas), alimentado de
  * a pedazos; los números no finitos como texto. Mismo método que reference/tools/prng-hash.test.ts. Para comparar dos
- * estados sin un `toEqual` del estado entero (lento: bloquea a vitest con el estado de 8.000 hogares).
+ * estados sin un `toEqual` del estado entero (lento: bloquea a vitest con el estado de 8.000 hogares). El registro de flujos en
+ * columnas (`FlowLog`) escribe su propio texto (`writeHashText`), el mismo que su arreglo de objetos.
  */
 import { createHash } from 'node:crypto';
 
@@ -20,7 +21,10 @@ export function hashState(state: unknown): string {
     }
   };
   const walk = (v: unknown): void => {
-    if (v instanceof Map) {
+    if (typeof (v as { writeHashText?: unknown } | null)?.writeHashText === 'function') {
+      // Registro de flujos en columnas (`FlowLog`, P6 6b): escribe el mismo texto que su arreglo de objetos.
+      (v as { writeHashText: (put: (x: string) => void) => void }).writeHashText(put);
+    } else if (v instanceof Map) {
       put('M[');
       for (const [k, x] of v) {
         walk(k);

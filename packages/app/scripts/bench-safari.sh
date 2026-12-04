@@ -15,7 +15,7 @@ rm -f "$RESULT" "$OUT/$LABEL-marks.jsonl"
 python3 -I "$ROOT/reference/tools/p6-mem-sampler.py" com.apple.WebKit.WebContent "$OUT/$LABEL-safari-rss.tsv" &
 SAMPLER=$!
 sleep 2
-open -a Safari "http://localhost:5174/bench.html?ticks=$TICKS&mode=$MODE&label=$LABEL&auto=1"
+open -a Safari "http://localhost:5174/bench.html?ticks=$TICKS&mode=$MODE&label=$LABEL&auto=1&blank=1"
 for _ in $(seq 1 600); do
   [ -f "$RESULT" ] && break
   sleep 2

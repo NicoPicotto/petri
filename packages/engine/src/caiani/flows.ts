@@ -50,7 +50,7 @@ export function stockCells(ledger: Ledger): Micro[] {
 
 /** Abre un período de chequeo: guarda los saldos y borra el registro de flujos y movimientos. */
 export function beginPeriod(ledger: Ledger): Checkpoint {
-  ledger.flowLog = [];
+  ledger.flowLog.clear();
   ledger.movements = new Array<number>(MOVEMENT_CELLS).fill(0);
   return {
     netWorth: netFinancialWorths(ledger),
@@ -67,7 +67,7 @@ export function isCurrent(category: FlowCategory): boolean {
  * por cada sector (en el orden de SECTORS). Incluye los flujos entre agentes del mismo sector, que
  * se cancelan dentro de la celda.
  */
-export function transactionsMatrix(log: readonly FlowRecord[], ledger: Ledger): Record<FlowCategory, Micro[]> {
+export function transactionsMatrix(log: Iterable<FlowRecord>, ledger: Ledger): Record<FlowCategory, Micro[]> {
   const m = {} as Record<FlowCategory, Micro[]>;
   for (const cat of Object.keys(FLOW_CATEGORIES) as FlowCategory[]) m[cat] = SECTORS.map(() => 0);
   for (const r of log) {

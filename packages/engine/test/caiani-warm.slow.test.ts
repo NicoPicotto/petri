@@ -32,7 +32,7 @@ describe('estado precalentado de la app (semilla 1, tick 200)', () => {
     const { state, storedHash } = loadCaianiWarm(file);
     expect(storedHash).toBe(file.control.storedHash);
     expect(state.round).toBe(200);
-    expect(state.ledger.flowLog).toEqual([]);
+    expect(state.ledger.flowLog.toArray()).toEqual([]);
   }, 60_000);
 
   for (const capsule of ['A', 'B'] as const) {

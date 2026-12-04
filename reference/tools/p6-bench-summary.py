@@ -13,7 +13,9 @@ Memoria:
   RSS más sube; en el modo `solo` (A sola y después B sola) el aumento sobre el RSS al empezar, dentro de la ventana de cada
   worker (marcas del servidor), es la memoria de ese worker; en `parallel`, la de los dos juntos.
 Escribe reference/p0/runs/p6/bench/summary.txt. Sale con código 1 si algún hash no coincide con el de Node.
-Uso: python3 -I reference/tools/p6-bench-summary.py
+Uso: python3 -I reference/tools/p6-bench-summary.py [SUFIJO]
+  SUFIJO (p. ej. -flowlog): etiquetas chrome-parallel-flowlog, … y salida summary-flowlog.txt (mediciones después del
+  registro de flujos en columnas, 2026-12-03). Sin sufijo, las del paso 3.
 """
 import json
 import re
@@ -25,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[2]
 P6 = ROOT / "reference/p0/runs/p6"
 BENCH = P6 / "bench"
 TICKS = ["201", "202", "210", "220"]
-LABELS = ["chrome-parallel", "chrome-solo", "safari-parallel", "safari-solo"]
+SUFFIX = sys.argv[1] if len(sys.argv) > 1 else ""
+LABELS = [f"{l}{SUFFIX}" for l in ["chrome-parallel", "chrome-solo", "safari-parallel", "safari-solo"]]
 MiB = 1024 * 1024
 
 lines = []
@@ -128,6 +131,6 @@ for label in LABELS:
 
 say("RESULTADO: " + ("todos los hashes coinciden con Node" if not fail else f"NO coinciden o faltan: {', '.join(fail)}"))
 text = "\n".join(lines) + "\n"
-(BENCH / "summary.txt").write_text(text)
+(BENCH / f"summary{SUFFIX}.txt").write_text(text)
 print(text, end="")
 sys.exit(1 if fail else 0)

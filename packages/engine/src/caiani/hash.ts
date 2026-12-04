@@ -3,8 +3,10 @@
  * de las réplicas de V4, V5 y P5: `state-hash`, `state-hash-200`), con el SHA-256 en JavaScript puro de `sha256.ts`, así da
  * el mismo resumen en Node, Chrome y Safari. Claves de los objetos ordenadas, `Map` y `Set` como listas, números finitos con
  * `JSON.stringify` (el algoritmo de ECMAScript, igual en todos los motores) y los no finitos como texto.
- * Que dé lo mismo que el de `node:crypto`: `test/caiani-hash.test.ts`.
+ * Que dé lo mismo que el de `node:crypto`: `test/caiani-hash.test.ts`. El registro de flujos (`FlowLog`, en columnas) escribe
+ * su propio texto, el mismo que su arreglo de objetos (`test/caiani-flowlog.test.ts`).
  */
+import { hasHashText } from './ledger';
 import { Sha256 } from './sha256';
 
 export function hashCaianiState(state: unknown): string {
@@ -22,7 +24,10 @@ export function hashCaianiState(state: unknown): string {
     }
   };
   const walk = (v: unknown): void => {
-    if (v instanceof Map) {
+    if (hasHashText(v)) {
+      // El registro de flujos en columnas (`FlowLog`) escribe el mismo texto que su arreglo de objetos.
+      v.writeHashText(put);
+    } else if (v instanceof Map) {
       put('M[');
       for (const [k, x] of v) {
         walk(k);

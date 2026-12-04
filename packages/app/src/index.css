@@ -16,11 +16,6 @@
   --dot-employed: #2e9e74;
   --dot-unemployed: #d4d4d0;
   --dot-public: #8a4fd1;
-  --dot-q1: #e8eef9;
-  --dot-q2: #b9cdf0;
-  --dot-q3: #7ea4e3;
-  --dot-q4: #3f74d1;
-  --dot-q5: #1b3f8f;
 
   color-scheme: light dark;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -46,11 +41,6 @@
     --dot-employed: #4cc495;
     --dot-unemployed: #3a3a40;
     --dot-public: #b48cff;
-    --dot-q1: #26324a;
-    --dot-q2: #2f4d85;
-    --dot-q3: #4a76c7;
-    --dot-q4: #7ea2ff;
-    --dot-q5: #c7d7ff;
   }
 }
 
@@ -123,21 +113,6 @@ input {
   border: 1px solid var(--border);
   border-radius: 10px;
 }
-.controls .seed input {
-  width: 110px;
-  padding: 3px 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-}
-.controls .seed input[aria-invalid='true'] {
-  border-color: var(--error-text);
-}
-.speed {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
 .tick {
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
@@ -197,28 +172,6 @@ input {
   gap: 8px;
   margin-bottom: 16px;
 }
-.knob {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 120px;
-  align-items: center;
-  gap: 8px;
-}
-.knob-label {
-  color: var(--text-muted);
-}
-.knob-value {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-@media (max-width: 520px) {
-  .knob {
-    grid-template-columns: 1fr auto;
-  }
-  .knob input {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-}
 
 .grid-block {
   margin-bottom: 16px;
@@ -250,12 +203,6 @@ input {
 }
 .key-unemployed {
   background: var(--dot-unemployed);
-}
-.key-q1 {
-  background: var(--dot-q1);
-}
-.key-q5 {
-  background: var(--dot-q5);
 }
 
 .indicators {

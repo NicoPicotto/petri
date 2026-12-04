@@ -35,7 +35,8 @@ export class InputCarry {
   }
 
   /** Recorre el registro de flujos del evento (llamar después de correrlo). */
-  fromLog(log: readonly FlowRecord[]): this {
+  fromLog(flowLog: Iterable<FlowRecord>): this {
+    const log = [...flowLog];
     const input = INPUT_VALUES.get(this.s)!;
     const apply = (r: FlowRecord, delta: number) => {
       r.contracts.forEach((id, j) => {
