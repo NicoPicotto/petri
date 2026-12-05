@@ -982,22 +982,37 @@ export function applyPaymentArrays(ledger: Ledger, p: IntegerPaymentArrays): voi
   // Depósitos de hogares que el lote deja negativos, por su variación neta (los saldos intermedios del registro no cuentan:
   // una cuenta que cobra y paga puede pasar por −1 µ en el medio; reglas-caiani.md, sec. 1).
   const before = netIds.map((id) => contractOf(ledger, id).amount);
+  // Opción (b) de P6, punto 1 (aprobada por Nico el 2026-12-04): las patas de cada registro se fusionan en un búfer de
+  // trabajo que se reutiliza (`workIds`, `workDeltas`, con `m` patas: la misma búsqueda de la primera aparición y las mismas
+  // sumas, en el mismo orden, que con `indexOf` y `push`) y se copian a un par de arreglos de largo exacto `m`, uno por
+  // largo, que también se reutiliza: `commitMerged` recibe arreglos con el mismo largo y los mismos valores que antes, y no
+  // los guarda (`FlowLog.push` copia los valores). Antes eran dos arreglos nuevos por registro (~31% de lo asignado).
+  const workIds: ContractId[] = [];
+  const workDeltas: Micro[] = [];
+  const byLength: [ContractId[], Micro[]][] = [];
   for (let i = 0; i < n; i++) {
     const amount = p.amount[i]!;
     if (amount === 0) continue;
     buf.reset();
     emitPaymentRecords(ledger, p.kind[i]!, p.from[i]!, p.to[i]!, amount, p.category[i]!, buf);
     for (let r = 0; r < buf.records; r++) {
-      const contracts: ContractId[] = [];
-      const deltas: Micro[] = [];
+      let m = 0;
       for (let k = buf.recStart[r]!; k < buf.recEnd(r); k++) {
         const id = buf.ids[k]!;
-        const j = contracts.indexOf(id);
-        if (j >= 0) deltas[j] = deltas[j]! + buf.deltas[k]!;
+        let j = 0;
+        while (j < m && workIds[j] !== id) j++;
+        if (j < m) workDeltas[j] = workDeltas[j]! + buf.deltas[k]!;
         else {
-          contracts.push(id);
-          deltas.push(buf.deltas[k]!);
+          workIds[m] = id;
+          workDeltas[m] = buf.deltas[k]!;
+          m++;
         }
+      }
+      const pair = (byLength[m] ??= [new Array<ContractId>(m).fill(0), new Array<Micro>(m).fill(0)]);
+      const [contracts, deltas] = pair;
+      for (let j = 0; j < m; j++) {
+        contracts[j] = workIds[j]!;
+        deltas[j] = workDeltas[j]!;
       }
       commitMerged(ledger, contracts, deltas, buf.recCategory[r]!, buf.recPayer[r]!, buf.recPayee[r]!, amount);
     }

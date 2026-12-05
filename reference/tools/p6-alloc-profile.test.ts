@@ -3,9 +3,9 @@
  * trimestre, incluida la que se recolecta enseguida (la basura que hace crecer el pico en los navegadores). Perfil de
  * asignaciones por muestreo de V8 (`HeapProfiler.startSampling` del inspector de Node, con los objetos recolectados por las
  * recolecciones mayores y menores) sobre los ticks 201 y 202 de A desde el estado precalentado. Solo lee el motor.
- * Salida: reference/p0/runs/p6/alloc-profile.txt: bytes asignados (MiB, estimados por el muestreo) por función (la que asigna)
+ * Salida: reference/p0/runs/p6/alloc-profile-<TAG>.txt (la de antes de la opción (b): alloc-profile-antes-b.txt): bytes asignados (MiB, estimados por el muestreo) por función (la que asigna)
  * y por evento del tick (la pila que pasa por la función del evento), de los dos ticks juntos.
- * Correr desde packages/engine: npx vitest run -c ../../reference/tools/vitest.tools.config.ts p6-alloc-profile
+ * Correr desde packages/engine: TAG=<etiqueta> npx vitest run -c ../../reference/tools/vitest.tools.config.ts p6-alloc-profile
  */
 import { it } from 'vitest';
 import { Session } from 'node:inspector/promises';
@@ -16,7 +16,7 @@ import * as C from '../../packages/engine/src/caiani';
 import { Rng } from '../../packages/engine/src/rng';
 
 const FILE = fileURLToPath(new URL('../../packages/app/public/warm/caiani-s1-t200.json.gz', import.meta.url));
-const OUT = fileURLToPath(new URL('../p0/runs/p6/alloc-profile.txt', import.meta.url));
+const OUT = fileURLToPath(new URL(`../p0/runs/p6/alloc-profile-${process.env.TAG ?? 'sin-etiqueta'}.txt`, import.meta.url));
 const MiB = 2 ** 20;
 
 interface Node {

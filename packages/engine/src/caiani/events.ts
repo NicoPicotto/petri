@@ -351,14 +351,19 @@ function selectSellers(
   isActive: (id: AgentId) => boolean,
   rng: CaianiRng,
   site: string,
+  out: AgentId[] = [],
 ): AgentId[] {
+  // Opción (b) de P6, punto 2 (aprobada por Nico el 2026-12-04): con `out`, la lista se escribe en ese arreglo (que el
+  // llamador reutiliza entre compradores) en lugar de uno nuevo: los mismos vendedores en el mismo orden, y la mezcla y
+  // los sorteos no cambian. Sin `out` (mercado de capital, que guarda la lista en el estado), un arreglo nuevo como antes.
   rng.shuffle(site, 'sellers', sellers, ownId);
-  const selected: AgentId[] = [];
-  for (let i = 0; i < sellers.length && selected.length < nbSellers; i++) {
+  let n = 0;
+  for (let i = 0; i < sellers.length && n < nbSellers; i++) {
     const k = sellers[i]!;
-    if (isActive(k)) selected.push(k);
+    if (isActive(k)) out[n++] = k;
   }
-  return selected;
+  out.length = n;
+  return out;
 }
 
 /**
@@ -1220,6 +1225,7 @@ function creditTransaction(s: CaianiState, firm: FirmState, bank: BankState, isC
  */
 export function creditMarketEvent(s: CaianiState, rng: CaianiRng): void {
   const m = s.markets.credit;
+  const selectedBuf: AgentId[] = []; // reutilizado entre compradores (opción (b) de P6, punto 2)
   const firmOf = new Map<AgentId, { f: FirmState; consumption: boolean }>();
   for (const f of s.consumptionFirms) firmOf.set(f.id, { f, consumption: true });
   for (const f of s.capitalFirms) firmOf.set(f.id, { f, consumption: false });
@@ -1236,7 +1242,7 @@ export function creditMarketEvent(s: CaianiState, rng: CaianiRng): void {
   for (const id of m.buyers) {
     const { f, consumption } = buyer(id);
     if (!f.active[MKT.CREDIT]) continue;
-    const selected = selectSellers(m.sellers, s.rules.creditMarketSellers, sellerActive, rng, SITE_CREDIT_MIXER);
+    const selected = selectSellers(m.sellers, s.rules.creditMarketSellers, sellerActive, rng, SITE_CREDIT_MIXER, selectedBuf);
     if (selected.length === 0) continue;
     const lender = selectLender(
       s,
@@ -1443,6 +1449,7 @@ function cheapestWorker(s: CaianiState, workers: readonly AgentId[]): AgentId {
  */
 export function laborMarketEvent(s: CaianiState, rng: CaianiRng): void {
   const m = s.markets.labor;
+  const selectedBuf: AgentId[] = []; // reutilizado entre compradores (opción (b) de P6, punto 2)
   const employerOf = new Map<AgentId, Employer>();
   for (const f of s.consumptionFirms) employerOf.set(f.id, f);
   for (const f of s.capitalFirms) employerOf.set(f.id, f);
@@ -1459,7 +1466,7 @@ export function laborMarketEvent(s: CaianiState, rng: CaianiRng): void {
     for (const id of m.buyers) {
       const e = employer(id);
       if (!e.active[MKT.LABOR]) continue;
-      const selected = selectSellers(m.sellers, s.rules.laborMarketSellers, sellerActive, rng, SITE_LABOR_MIXER);
+      const selected = selectSellers(m.sellers, s.rules.laborMarketSellers, sellerActive, rng, SITE_LABOR_MIXER, selectedBuf);
       if (selected.length === 0) continue;
       if (e === s.government) {
         rng.shuffle(SITE_GOVERNMENT_WORKERS, 'workers', selected, ownId);
@@ -1923,6 +1930,7 @@ function consumptionPurchase(s: CaianiState, h: HouseholdState, c: FirmState, ba
  */
 export function consumptionMarketEvent(s: CaianiState, rng: CaianiRng): SettleReport {
   const m = s.markets.consumption;
+  const selectedBuf: AgentId[] = []; // reutilizado entre compradores (opción (b) de P6, punto 2)
   const r = s.rules;
   const batch = new PaymentBatch(s.ledger);
   const sellerActive = (id: AgentId) => consumptionFirmById(s, id).active[MKT.CONSGOOD]!;
@@ -1932,7 +1940,7 @@ export function consumptionMarketEvent(s: CaianiState, rng: CaianiRng): SettleRe
     for (const id of m.buyers) {
       const h = householdById(s, id);
       if (!h.active[MKT.CONSGOOD]) continue;
-      const selected = selectSellers(m.sellers, r.consumptionMarketSellers, sellerActive, rng, SITE_CONSUMPTION_MIXER);
+      const selected = selectSellers(m.sellers, r.consumptionMarketSellers, sellerActive, rng, SITE_CONSUMPTION_MIXER, selectedBuf);
       if (selected.length === 0) continue;
       const seller = selectGoodSupplier(s, h, selected, rng);
       consumptionPurchase(s, h, consumptionFirmById(s, seller), batch);
@@ -3064,6 +3072,12 @@ interface DividendReceivers {
    * `nAssets[i]` son activos), su saldo en el ledger y la suma de sus bienes (el mismo bucle, en el mismo orden).
    */
   wealth: { ids: number[]; amounts: Float64Array; start: Int32Array; nAssets: Int32Array; goods: Float64Array };
+  /**
+   * Opción (b) de P6, punto 3 (aprobada por Nico el 2026-12-04): el patrimonio de cada hogar para el pagador en curso
+   * (`payDividendsTo`), un solo arreglo para todo el evento en lugar de uno nuevo por pagador. Cada pagador escribe los n
+   * valores antes de leer ninguno, así que da lo mismo.
+   */
+  nw: Float64Array;
 }
 
 function dividendReceivers(s: CaianiState): DividendReceivers {
@@ -3105,7 +3119,7 @@ function dividendReceivers(s: CaianiState): DividendReceivers {
   start[n] = ids.length;
   const amounts = new Float64Array(ids.length);
   for (let k = 0; k < ids.length; k++) amounts[k] = contractOf(L, ids[k]!).amount;
-  return { households, deposits, received: households.map((h) => toUnits(h.dividendsReceived)), own, all, wealth: { ids, amounts, start, nAssets, goods } };
+  return { households, deposits, received: households.map((h) => toUnits(h.dividendsReceived)), own, all, wealth: { ids, amounts, start, nAssets, goods }, nw: new Float64Array(households.length) };
 }
 
 /**
@@ -3135,7 +3149,7 @@ function dividendHouseholdWealth(rc: DividendReceivers, batch: PaymentBatch, i: 
  */
 function payDividendsTo(s: CaianiState, rc: DividendReceivers, batch: PaymentBatch, from: number, D: number, dTerms: readonly InputTerm[]): void {
   const n = rc.households.length;
-  const nw = new Float64Array(n);
+  const nw = rc.nw;
   let total = 0;
   for (let i = 0; i < n; i++) {
     nw[i] = dividendHouseholdWealth(rc, batch, i); // = householdNetWealth(s, h, (c) => batch.balance(c)), bit a bit (O1)
@@ -3356,6 +3370,7 @@ function depositTransaction(s: CaianiState, depositor: HouseholdState | FirmStat
  */
 export function depositMarketEvent(s: CaianiState, rng: CaianiRng): void {
   const m = s.markets.deposit;
+  const selectedBuf: AgentId[] = []; // reutilizado entre compradores (opción (b) de P6, punto 2)
   const firmOf = new Map<AgentId, FirmState>();
   for (const f of [...s.consumptionFirms, ...s.capitalFirms]) firmOf.set(f.id, f);
   const depositor = (id: AgentId): HouseholdState | FirmState => firmOf.get(id) ?? householdById(s, id);
@@ -3367,7 +3382,7 @@ export function depositMarketEvent(s: CaianiState, rng: CaianiRng): void {
   for (const id of m.buyers) {
     const d = depositor(id);
     if (!d.active[MKT.DEPOSIT]) continue;
-    const selected = selectSellers(m.sellers, s.rules.depositMarketSellers, sellerActive, rng, SITE_CREDIT_MIXER);
+    const selected = selectSellers(m.sellers, s.rules.depositMarketSellers, sellerActive, rng, SITE_CREDIT_MIXER, selectedBuf);
     if (selected.length === 0) continue;
     const bank = selectDepositSupplier(
       s,

@@ -84,7 +84,7 @@ Desde P6 (2026-12-03) la app corre el **port de Caiani**; la de la Fase 0 está 
 - **Snapshot por trimestre:** indicadores (`caiani/indicators.ts`, calculados después del evento 37 como las réplicas: precio medio de consumo, desempleo, salario medio de los ocupados / precio, PBI real como `analyze_baseline.py`) y un byte por hogar para la grilla (privado, público, desocupado; `HOUSEHOLD_STATUS`), transferible. La inflación interanual (P_t / P_t−4 − 1) se calcula en la vista; no entra al motor ni al hash.
 - **Grilla**: Canvas 2D, los 8.000 hogares en el orden de creación (PixiJS en la Fase 5). **Gráficos**: uPlot, A y B superpuestos, con la historia 1–200 del archivo precalentado.
 - **Solo en desarrollo:** `window.__petri` (el coordinador, para los scripts de prueba) y `?verify=<url>&report=<etiqueta>&blank=1` (importa una corrida al cargar, manda el resultado al servidor del arnés y libera la pestaña).
-- **Arnés de medición** (`bench.html`, `src/bench/`; no es la app): corre el port desde el archivo en workers y mide ms por trimestre y por evento, hashes y memoria (P6, pasos 3 y 6b).
+- **Arnés de medición** (`bench.html`, `src/bench/`; no es la app): corre el port desde el archivo en workers y mide ms por trimestre y por evento, hashes y memoria (P6, pasos 3 y 6b). En Safari necesita la pantalla encendida: Safari congela las páginas que no se ven, y `caffeinate -d` no enciende una pantalla ya apagada (2026-12-04).
 
 ## Archivo de corrida (`run/caianiRunFile.ts`), versión 3
 
