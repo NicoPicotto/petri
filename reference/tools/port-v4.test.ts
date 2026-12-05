@@ -42,6 +42,16 @@
  * run.log resume los contadores de las ramas de riesgo: superávit (emisión 0), rama 1 del evento 31, demanda de los bancos
  * mayor que la emisión (S − B < 0: racionamiento en el 35). NO_SERIES=1 no escribe las series ni el desempleo en run.log
  * (control de contadores y errores sin mirar resultados).
+ *
+ * Experimento R3.15 (decisiones de Nico, 2026-12-05; plan-port-caiani.md, sec. 7, "Experimento R3.15"): P5_SCENARIO=Ac|G0c
+ * son A y G0 con la extensión R3.15 (salario de reserva según la ec. 3.15 del paper, `reservationWageRule` = 'paper';
+ * reglas-caiani.md, sec. 43) prendida antes del tick 201, como perilla del log; run.log lo anota en el encabezado como
+ * fuera de lo verificado. En todos los escenarios de P5, data/p5.csv suma (solo lectura): empleo privado (al cierre del
+ * tick); hogares por rama del salario en el evento 11 (baja, sube, igual), ocupados y desocupados por separado, con la
+ * regla vigente en ese tick (`eq315WageBranch` o la de JMAB); desocupados con S > 2 (trimestres desocupado en t−1..t−4,
+ * la medida de la ec. 3.15, con cualquier regla); y el salario pedido medio de los desocupados sobre el salario medio de
+ * los ocupados después del evento 11. Vigilancia (punto 5a de Nico): desocupados del evento 11 con LAG_EMPLOYED(t−1) = 1
+ * (se espera 0: el empleador solo cambia en los eventos 12–14; reglas-caiani.md, sec. 43); total y primer tick en run.log.
  */
 import { it } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -62,7 +72,7 @@ const V5_SCENARIO = process.env.V5_SCENARIO;
 const STOP_AT_EVENT = process.env.STOP_AT_EVENT === '1';
 const P5_SCENARIO = process.env.P5_SCENARIO;
 const NO_SERIES = process.env.NO_SERIES === '1';
-if (P5_SCENARIO !== undefined && !['A', 'B', 'Bp', 'G0'].includes(P5_SCENARIO)) throw new Error(`P5_SCENARIO desconocido: ${P5_SCENARIO}`);
+if (P5_SCENARIO !== undefined && !['A', 'B', 'Bp', 'G0', 'Ac', 'G0c'].includes(P5_SCENARIO)) throw new Error(`P5_SCENARIO desconocido: ${P5_SCENARIO}`);
 if (P5_SCENARIO !== undefined && process.env.V5_SCENARIO) throw new Error('P5_SCENARIO y V5_SCENARIO no van juntos');
 
 /**
@@ -76,6 +86,11 @@ export const P5_COLUMNS: readonly (readonly [string, string])[] = [
   ['avgEmployedWage', 'u. Caiani'], ['rama1Banks', 'cantidad'], ['maxEmployableOverOffer', 'cociente'], ['bondInterest', 'µ'],
   ['cDefaults', 'cantidad'], ['kDefaults', 'cantidad'], ['bankDefaults', 'cantidad'], ['negHHDepositsCum', 'cantidad acumulada'],
   ['negTaxAmount', 'µ'],
+  // Experimento R3.15 (2026-12-05).
+  ['privateEmployees', 'cantidad'],
+  ['wageDownEmployed', 'cantidad'], ['wageUpEmployed', 'cantidad'], ['wageSameEmployed', 'cantidad'],
+  ['wageDownUnemployed', 'cantidad'], ['wageUpUnemployed', 'cantidad'], ['wageSameUnemployed', 'cantidad'],
+  ['unemployedSOver2', 'cantidad'], ['unemployedOverEmployedWage', 'cociente'],
 ];
 /** Unidad de cada contador de `watch` y `adaptations` del motor (en `run.log`, la clave lleva la unidad entre paréntesis). */
 export const COUNTER_UNITS: Record<string, string> = {
@@ -93,6 +108,7 @@ export const KNOB_UNITS: Record<string, string> = {
   unemploymentBenefit: 'cociente del salario medio',
   householdIncomeTaxRate: 'tasa (cociente)',
   profitTaxRate: 'tasa (cociente)',
+  reservationWageRule: 'regla (texto)',
 };
 const withUnits = (o: object | undefined): string =>
   JSON.stringify(Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [`${k} (${COUNTER_UNITS[k] ?? 'SIN UNIDAD: agregarla'})`, v])));
@@ -102,11 +118,19 @@ function p5Knobs(scenario: string, t: number): Partial<C.RuleParams> | null {
   if ((scenario === 'B' || scenario === 'Bp') && t === 201) {
     return scenario === 'B' ? { governmentLaborDemand: 1632, treasuryAdvanceLaborThreshold: 1360 } : { governmentLaborDemand: 1632 };
   }
-  if (scenario === 'G0' && t >= 201 && t <= 220) {
+  const r315: Partial<C.RuleParams> = (scenario === 'Ac' || scenario === 'G0c') && t === 201 ? { reservationWageRule: 'paper' } : {};
+  if ((scenario === 'G0' || scenario === 'G0c') && t >= 201 && t <= 220) {
     const k = 220 - t;
-    return { governmentLaborDemand: 68 * k, unemploymentBenefit: (0.4 * k) / 20, householdIncomeTaxRate: (0.18 * k) / 20, profitTaxRate: (0.18 * k) / 20 };
+    return { governmentLaborDemand: 68 * k, unemploymentBenefit: (0.4 * k) / 20, householdIncomeTaxRate: (0.18 * k) / 20, profitTaxRate: (0.18 * k) / 20, ...r315 };
   }
-  return null;
+  return Object.keys(r315).length ? r315 : null;
+}
+
+/** Rama del salario de reserva que va a tomar el hogar en el evento 11, con la regla vigente (solo lectura). */
+function wageBranch(s: C.CaianiState, h: C.HouseholdState): C.WageBranch {
+  if (s.rules.reservationWageRule === 'paper') return C.eq315WageBranch(s, h);
+  if (C.wageMicroReference(s, h) > s.rules.wageMicroThreshold) return 'down';
+  return C.wageMacroReference(s, h) <= s.rules.wageMacroThreshold ? 'up' : 'same';
 }
 const V5_CHANGES: Record<string, number> | undefined = V5_SCENARIO
   ? JSON.parse(execFileSync('python3', ['-I', fileURLToPath(new URL('./v5_scenario.py', import.meta.url)), '--port', V5_SCENARIO], { encoding: 'utf8' }))
@@ -144,7 +168,8 @@ it('réplica de V4 del port', async () => {
       `${git('git status --porcelain .') ? ' (con cambios sin commitear en src/)' : ''}\nhash del motor ${engineHash()}\n` +
       (V5_SCENARIO ? `escenario V5 ${V5_SCENARIO}: ${JSON.stringify(V5_CHANGES)}\n` : '') +
       (STOP_AT_EVENT ? 'corte del criterio en el trimestre del evento (STOP_AT_EVENT)\n' : '') +
-      (P5_SCENARIO ? `escenario P5 ${P5_SCENARIO}${NO_SERIES ? ' (sin series: solo contadores y errores)' : ''}\n` : ''),
+      (P5_SCENARIO ? `escenario P5 ${P5_SCENARIO}${NO_SERIES ? ' (sin series: solo contadores y errores)' : ''}\n` : '') +
+      (P5_SCENARIO === 'Ac' || P5_SCENARIO === 'G0c' ? 'extensión R3.15 activa desde el 201: fuera de lo verificado por V3, V4 y V5\n' : ''),
   );
   const series = ['unemployment', 'cAvPrice', 'kAvPrice', 'hhAvNetIncome', 'cFirmsRealSales', 'cFirmsRealInvestment', 'aggCFBS', 'aggBBS', 'banksCapitalRatio'];
   if (!NO_SERIES) for (const name of series) writeFileSync(join(data, `${name}1.csv`), '');
@@ -167,6 +192,8 @@ it('réplica de V4 del port', async () => {
   // `bailoutNonFiniteRatios` (rescate de un banco con algún ratio no finito entre los demás, evento 28) deja de ser 0.
   // Solo lectura: no cambia el estado.
   let nonFiniteBailoutTick: number | null = null;
+  // Vigilancia R3.15, punto 5a (solo lectura): desocupados del evento 11 con LAG_EMPLOYED(t−1) = 1 (se espera 0).
+  const lagWatch = { count: 0, firstTick: 0 };
   const L = s.ledger;
   const sumOf = (agent: number, side: 'assets' | 'liabilities', kind: C.ContractKind) => {
     let v = 0;
@@ -192,6 +219,9 @@ it('réplica de V4 del port', async () => {
     let rama1 = 0;
     let maxES = 0;
     let ratios: number[] = [];
+    const branches = { down: [0, 0], up: [0, 0], same: [0, 0] } as Record<C.WageBranch, [number, number]>; // [ocupados, desocupados]
+    let sOver2 = 0;
+    let wageRatio = NaN;
     let rep: C.CaianiReports | null = null;
     const a = performance.now();
     try {
@@ -205,6 +235,27 @@ it('réplica de V4 del port', async () => {
           if (id === 37) rep = C.caianiReports(s);
           if (!P5_SCENARIO) return;
           if (id === 28) account28 = govAccount();
+          if (id === 10) {
+            // Antes del evento 11: rama de cada hogar con la regla vigente, S > 2 y la vigilancia del punto 5a.
+            for (const h of s.households) {
+              const unemployed = h.employer === null;
+              branches[wageBranch(s, h)][unemployed ? 1 : 0] += 1;
+              if (!unemployed) continue;
+              if (C.eq315UnemployedQuarters(s, h) > C.EQ315_MAX_UNEMPLOYED_QUARTERS) sOver2 += 1;
+              if (C.getLag(h.lags, C.LAG.EMPLOYED, s.round, 1) !== 0) {
+                if (lagWatch.count === 0) lagWatch.firstTick = t;
+                lagWatch.count += 1;
+              }
+            }
+          }
+          if (id === 11) {
+            let wu = 0, nu = 0, we = 0, ne = 0;
+            for (const h of s.households) {
+              if (h.employer === null) [wu, nu] = [wu + h.wage, nu + 1];
+              else [we, ne] = [we + h.wage, ne + 1];
+            }
+            wageRatio = nu && ne ? wu / nu / (we / ne) : NaN;
+          }
           if (id === 23) {
             // Lo que el gobierno va a pagar como impuesto negativo en el evento 24: Σ de los depósitos de hogares negativos (µ).
             negTax = 0;
@@ -255,7 +306,8 @@ it('réplica de V4 del port', async () => {
       appendFileSync(
         join(data, 'p5.csv'),
         row([g.employees.length, g.wageBill, g.doleExpenditure, account28, issue, s.centralBank.bondDemand, sumOf(g.id, 'liabilities', 'bond') - sumOf(s.centralBank.id, 'assets', 'bond'), sumOf(s.centralBank.id, 'assets', 'bond'), sumOf(s.centralBank.id, 'assets', 'treasuryAdvance'), avgWage, rama1, maxES, g.totInterestsBonds,
-          s.consumptionFirms.filter((f) => f.defaulted).length, s.capitalFirms.filter((f) => f.defaulted).length, s.banks.filter((b) => b.defaulted).length, L.stats.negativeHouseholdDeposits ?? 0, negTax]),
+          s.consumptionFirms.filter((f) => f.defaulted).length, s.capitalFirms.filter((f) => f.defaulted).length, s.banks.filter((b) => b.defaulted).length, L.stats.negativeHouseholdDeposits ?? 0, negTax,
+          employed.filter((h) => h.employer !== g.id).length, branches.down[0], branches.up[0], branches.same[0], branches.down[1], branches.up[1], branches.same[1], sOver2, wageRatio]),
       );
     }
     if (NO_SERIES) {
@@ -298,7 +350,9 @@ it('réplica de V4 del port', async () => {
       `${first(p5.rama1Ticks)}; máximo empleables / oferta (cociente) ${p5.maxEOverS.toFixed(4)} (tick ${p5.maxEOverSTick}); ticks con demanda de ` +
       `los bancos > emisión (S − B < 0, racionamiento en el 35) ${first(p5.overDemandTicks)}; desde el 201: emisión mínima ` +
       `${p5.minIssueAfter200} bonos (tick ${p5.minIssueTick}), parte mínima del BC (cociente de la emisión) ${p5.minCbShareAfter200.toFixed(4)} (tick ${p5.minCbShareTick}); ` +
-      `empleo público al final ${s.government.employees.length} puestos; adelanto del BC al Tesoro ${sumOf(s.centralBank.id, 'assets', 'treasuryAdvance')} µ\n`
+      `empleo público al final ${s.government.employees.length} puestos; adelanto del BC al Tesoro ${sumOf(s.centralBank.id, 'assets', 'treasuryAdvance')} µ\n` +
+      `vigilancia R3.15 (punto 5a): desocupados del evento 11 con LAG_EMPLOYED(t−1) = 1 (cantidad, se espera 0) ${lagWatch.count}` +
+      (lagWatch.count ? ` (primero en el tick ${lagWatch.firstTick}; se consulta)` : '') + '\n'
     );
   }
 }, 86_400_000);

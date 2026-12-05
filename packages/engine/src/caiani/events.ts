@@ -1292,13 +1292,53 @@ export function wageMacroReference(s: CaianiState, h: HouseholdState): number {
 }
 
 /**
+ * **Extensión R3.15** (reglas-caiani.md, sec. 43): ventana y umbral de la ec. 3.15 del paper (sec. 3.4): el hogar baja
+ * su salario si Σ_{n=1}^{4} u_{h,t−n} > 2 (desocupado **más de dos** de los cuatro trimestres anteriores). Constantes
+ * de la ecuación, no parámetros de `RuleParams`: en `s.rules` cambiarían el hash del base.
+ */
+export const EQ315_WINDOW = 4;
+export const EQ315_MAX_UNEMPLOYED_QUARTERS = 2;
+
+/**
+ * Extensión R3.15: S = Σ_{n=1}^{4} u_{h,t−n}, con u = 1 − `LAG_EMPLOYED` (estado al cierre de cada tick, evento 75).
+ * `LAG_DEPTH` = 4 guarda justo t−1…t−4 al llegar al evento 11 (state.ts); en las rondas 1–3, `getLag` repite el período
+ * 0, como `getPassedValue` de JMAB. Los valores son enteros exactos.
+ */
+export function eq315UnemployedQuarters(s: CaianiState, h: HouseholdState): number {
+  let unemployedQuarters = 0;
+  for (let n = 1; n <= EQ315_WINDOW; n++) unemployedQuarters += 1 - getLag(h.lags, LAG.EMPLOYED, s.round, n);
+  return unemployedQuarters;
+}
+
+/** Rama del salario de reserva: baja, sube o queda igual. */
+export type WageBranch = 'down' | 'up' | 'same';
+
+/**
+ * Extensión R3.15, ec. 3.15 para **todo** hogar (ocupado o no): baja si S > 2; si no, sube si el desempleo agregado de
+ * t−1 es ≤ υ (`wageMacroThreshold` = 0,08, cuadro del paper); si no, queda igual. Sin oráculo de esta regla: la
+ * comparación con υ no se registra como decisión (no hay rama de JMAB que forzar).
+ */
+export function eq315WageBranch(s: CaianiState, h: HouseholdState): WageBranch {
+  if (eq315UnemployedQuarters(s, h) > EQ315_MAX_UNEMPLOYED_QUARTERS) return 'down';
+  return getLag(s.aggregateLags, LAG.AGGUNEMPLOYMENT, s.round, 1) <= s.rules.wageMacroThreshold ? 'up' : 'same';
+}
+
+/**
  * `AdaptiveWageStrategy.computeWage` (XML 2800–2806): si la referencia micro supera 0,49, el salario baja
  * w·|N(0; 0,0094)|; si no, y la referencia macro es ≤ 0,08, sube w·|N|; si no, queda igual. Piso:
  * `getWageLowerBound` = 0 (`Households` 375–378). Un sorteo solo en las ramas que cambian el salario.
+ * Con la extensión R3.15 (`rules.reservationWageRule` = 'paper'), la rama sale de `eq315WageBranch`; el paso, el
+ * sorteo (mismo lugar, uno solo si cambia) y el piso son los mismos.
  */
 export function adaptiveWage(s: CaianiState, h: HouseholdState, rng: CaianiRng): number {
   const r = s.rules;
   let wage = h.wage;
+  if (r.reservationWageRule === 'paper') {
+    const branch = eq315WageBranch(s, h);
+    if (branch === 'down') wage -= r.wageMicroAdaptive * wage * rng.foldedNormal(SITE_WAGE, r.wageSigma);
+    else if (branch === 'up') wage += r.wageMacroAdaptive * wage * rng.foldedNormal(SITE_WAGE, r.wageSigma);
+    return Math.max(wage, 0);
+  }
   if (wageMicroReference(s, h) > r.wageMicroThreshold) {
     wage -= r.wageMicroAdaptive * wage * rng.foldedNormal(SITE_WAGE, r.wageSigma);
   } else if (!gt(`${SITE_WAGE} desempleo agregado > umbral`, wageMacroReference(s, h), r.wageMacroThreshold, 'pure', undefined, h.id)) {

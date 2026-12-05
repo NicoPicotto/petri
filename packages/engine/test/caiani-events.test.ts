@@ -72,6 +72,9 @@ import {
   toUnits,
   adaptiveWage,
   wageMicroReference,
+  eq315UnemployedQuarters,
+  eq315WageBranch,
+  laborSupplyEvent,
   expectedReturnCreditSupply,
   logisticDefaultProbability,
   loanInterestRate,
@@ -738,6 +741,97 @@ describe('eventos 11 a 14 (mercado de trabajo): casos a mano', () => {
     ({ s, h } = wageState([1, 1, 1], 0.5));
     h.wage = 5;
     expect(adaptiveWage(s, h, laborRng([], [1.5]))).toBe(0);
+  });
+
+  /**
+   * Extensión R3.15 (reglas-caiani.md, sec. 43): estado en la ronda 5 con u_{h,t−1..t−4} de un hogar (desocupado o
+   * ocupado, según `employed`) y el desempleo agregado de la ronda 4; perilla prendida.
+   */
+  function eq315State(unemployedPast: [number, number, number, number], aggregateUnemployment: number, employed: boolean) {
+    const s = initialize(new PrngCaianiRng(Rng.fromSeed(1)));
+    s.round = 5;
+    s.rules = { ...s.rules, reservationWageRule: 'paper' };
+    const h = s.households.find((x) => (x.employer !== null) === employed)!;
+    h.lags[LAG.EMPLOYED] = { 4: 1 - unemployedPast[0], 3: 1 - unemployedPast[1], 2: 1 - unemployedPast[2], 1: 1 - unemployedPast[3] };
+    s.aggregateLags[LAG.AGGUNEMPLOYMENT] = { 4: aggregateUnemployment };
+    h.wage = 5;
+    return { s, h };
+  }
+
+  it('R3.15: S = Σ_{n=1}^{4} u_{h,t−n} (trimestres desocupado de t−1 a t−4, al cierre de cada tick)', () => {
+    expect(eq315UnemployedQuarters(eq315State([1, 1, 1, 1], 0.1, false).s, eq315State([1, 1, 1, 1], 0.1, false).h)).toBe(4);
+    let { s, h } = eq315State([1, 0, 1, 0], 0.1, false);
+    expect(eq315UnemployedQuarters(s, h)).toBe(2);
+    ({ s, h } = eq315State([0, 1, 1, 1], 0.1, true));
+    expect(eq315UnemployedQuarters(s, h)).toBe(3);
+  });
+
+  it('R3.15, desocupados: baja con S > 2 (aun con desempleo alto); con S ≤ 2, sube solo si u(t−1) ≤ 0,08', () => {
+    // Desocupado de larga data, desempleo 50%: BAJA (con el código de JMAB sube: test anterior).
+    let { s, h } = eq315State([1, 1, 1, 1], 0.5, false);
+    expect(eq315WageBranch(s, h)).toBe('down');
+    expect(adaptiveWage(s, h, laborRng([], [0.01]))).toBe(5 - 1 * 5 * 0.01);
+    // S = 3: baja.
+    ({ s, h } = eq315State([1, 1, 0, 1], 0.5, false));
+    expect(adaptiveWage(s, h, laborRng([], [0.01]))).toBe(5 - 5 * 0.01);
+    // S = 2 (no es "más de dos") con desempleo 50%: queda igual, sin sorteo.
+    ({ s, h } = eq315State([1, 0, 1, 0], 0.5, false));
+    let log: string[] = [];
+    expect(eq315WageBranch(s, h)).toBe('same');
+    expect(adaptiveWage(s, h, laborRng(log))).toBe(5);
+    expect(log).toEqual([]);
+    // Recién despedido (S = 1), desempleo 50%: queda igual, sin sorteo (con el código de JMAB baja).
+    ({ s, h } = eq315State([1, 0, 0, 0], 0.5, false));
+    log = [];
+    expect(adaptiveWage(s, h, laborRng(log))).toBe(5);
+    expect(log).toEqual([]);
+    // Recién despedido con desempleo 0,08 (igual a υ): sube.
+    ({ s, h } = eq315State([1, 0, 0, 0], 0.08, false));
+    expect(eq315WageBranch(s, h)).toBe('up');
+    expect(adaptiveWage(s, h, laborRng([], [0.02]))).toBe(5 + 1 * 5 * 0.02);
+  });
+
+  it('R3.15, ocupados (D4): baja el recién contratado tras 3 trimestres desocupado; el resto, como JMAB', () => {
+    // Ocupado con u(t−2..t−4) = 1 (S = 3): baja aunque el desempleo sea 5% (con JMAB, ocupado → sube).
+    let { s, h } = eq315State([0, 1, 1, 1], 0.05, true);
+    expect(eq315WageBranch(s, h)).toBe('down');
+    expect(adaptiveWage(s, h, laborRng([], [0.01]))).toBe(5 - 5 * 0.01);
+    // Ocupado con S = 2: sube con desempleo 0,08 y queda igual, sin sorteo, con 0,0800001.
+    ({ s, h } = eq315State([0, 0, 1, 1], 0.08, true));
+    expect(adaptiveWage(s, h, laborRng([], [0.02]))).toBe(5 + 5 * 0.02);
+    s.aggregateLags[LAG.AGGUNEMPLOYMENT] = { 4: 0.0800001 };
+    const log: string[] = [];
+    expect(adaptiveWage(s, h, laborRng(log))).toBe(5);
+    expect(log).toEqual([]);
+  });
+
+  it('R3.15: piso 0 del salario', () => {
+    const { s, h } = eq315State([1, 1, 1, 1], 0.5, false);
+    expect(adaptiveWage(s, h, laborRng([], [1.5]))).toBe(0);
+  });
+
+  it('R3.15, evento 11 entero: un sorteo por salario que cambia, en orden de creación, y la rama de eq315WageBranch', () => {
+    // Ronda 1 desde la inicialización: los rezagos son los del período 0 (desocupados S = 4, ocupados S = 0).
+    const s = initialize(new PrngCaianiRng(Rng.fromSeed(1)));
+    s.round = 1;
+    s.rules = { ...s.rules, reservationWageRule: 'paper' };
+    const before = s.households.map((h) => ({ w: h.wage, b: eq315WageBranch(s, h), unemployed: h.employer === null }));
+    let draws = 0;
+    const rng: CaianiRng = { ...laborRng([]), foldedNormal: () => (draws++, 0.01) };
+    laborSupplyEvent(s, rng);
+    let changed = 0;
+    s.households.forEach((h, i) => {
+      const { w, b } = before[i]!;
+      const expected = b === 'down' ? w - w * 0.01 : b === 'up' ? w + w * 0.01 : w;
+      expect(h.wage).toBe(expected);
+      if (h.wage !== w) changed++;
+    });
+    expect(draws).toBe(changed);
+    expect(before.some((x) => x.unemployed && x.b === 'down')).toBe(true);
+  });
+
+  it('R3.15: la perilla no está en el base', () => {
+    expect('reservationWageRule' in RULES).toBe(false);
   });
 
   it('evento 12: rotación (i < 0,05·N en double), demanda de trabajo y despidos del excedente con otra mezcla', () => {

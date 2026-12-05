@@ -315,6 +315,15 @@ export interface RuleParams {
    * `undefined`): con la perilla apagada, el estado y su hash son los del base.
    */
   treasuryAdvanceLaborThreshold?: number;
+  /**
+   * **Extensión R3.15** (no es de Caiani; aprobada por Nico el 2026-12-05; cambio-de-enfoque.md, "Extensiones", y
+   * reglas-caiani.md, sec. 43): salario de reserva según la ec. 3.15 del paper (sec. 3.4) en vez de
+   * `Households.getMicroReferenceVariableForWage` / `getMacroReferenceVariableForWage` de JMAB. Con `'paper'`, en el
+   * evento 11 cada hogar (ocupado o no) baja su salario si estuvo desocupado más de 2 de los trimestres t−1…t−4 y, si
+   * no, lo sube si el desempleo agregado de t−1 es ≤ `wageMacroThreshold` (`adaptiveWage`, events.ts). **Ausente en el
+   * base** (y no `undefined`): con la perilla apagada, el estado y su hash son los del base.
+   */
+  reservationWageRule?: 'paper';
 }
 
 /**
